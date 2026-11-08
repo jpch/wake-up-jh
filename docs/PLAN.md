@@ -3,6 +3,8 @@
 ## Objetivo
 Utilitário Kotlin local, privado, sem fotografias nem telemetria, que analisa a câmara frontal e controla apenas o ecrã. A aplicação aberta (por exemplo Home Assistant) não é substituída. MQTT é opcional e começa desligado.
 
+Toolchain final: minSdk 26, target/compileSdk 37 (Android 17), AGP 9.2.0/Kotlin integrado, Gradle 9.4.1; permissão de rede local apenas quando MQTT ativado.
+
 ## Etapas
 1. Núcleo puro: diferença de luminância e máquina de estados, com testes de limiares, relógio e comandos.
 2. Android: definições cifradas, permissões, serviço camera em primeiro plano, administrador/dono do dispositivo e arranque seguro.
