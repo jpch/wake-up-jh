@@ -16,7 +16,8 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) return
         // Never open a camera on boot when the OS forbids it. Ask for a user-visible start.
-        if (!AppSettings(context).enabled) return
+        val settings = AppSettings(context)
+        if (!settings.enabled) { DeviceKeyguard(context, settings).restore(); return }
         if (Build.VERSION.SDK_INT < 35 && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             try { ContextCompat.startForegroundService(context, Intent(context, MotionService::class.java)); return }
             catch (_: RuntimeException) { /* while-in-use/vendor restriction: fall through to notification */ }

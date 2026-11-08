@@ -1,12 +1,14 @@
 package app.wakeupjh
 
 import android.content.Context
+import android.app.admin.DevicePolicyManager
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.util.UUID
 
 @Suppress("DEPRECATION")
-class AppSettings(context: Context) {
+class AppSettings(context: Context) : KeyguardPolicy.Store {
+    private val appContext = context.applicationContext
     private val preferences = EncryptedSharedPreferences.create(
         context, "settings", MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
@@ -15,6 +17,12 @@ class AppSettings(context: Context) {
     var enabled: Boolean
         get() = preferences.getBoolean("enabled", false)
         set(value) { preferences.edit().putBoolean("enabled", value).apply() }
+    var disableKeyguard: Boolean
+        get() = preferences.getBoolean("disable_keyguard", appContext.getSystemService(DevicePolicyManager::class.java).isDeviceOwnerApp(appContext.packageName))
+        set(value) { preferences.edit().putBoolean("disable_keyguard", value).apply() }
+    override var keyguardChangedByApp: Boolean
+        get() = preferences.getBoolean("keyguard_changed_by_app", false)
+        set(value) { check(preferences.edit().putBoolean("keyguard_changed_by_app", value).commit()) { "Não foi possível guardar o estado do keyguard." } }
     var idleSeconds: Int
         get() = preferences.getInt("idle", 30)
         set(value) { require(value in 5..3600); preferences.edit().putInt("idle", value).apply() }
