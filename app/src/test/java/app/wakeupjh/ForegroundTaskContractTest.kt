@@ -6,12 +6,12 @@ import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
 class ForegroundTaskContractTest {
-    private val sources = File("src/main/java/app/wakeupjh").listFiles()!!.filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
-    @Test fun noAutomaticActivityLaunchOrTaskReorderingOutsideManualConsent() {
-        val automaticSources = File("src/main/java/app/wakeupjh").listFiles()!!.filter { it.extension == "kt" && it.name != "DeviceAdminActivation.kt" }.joinToString("\n") { it.readText() }
-        for (call in listOf("startActivity", "startActivities", "startIntentSender", "moveTaskToFront", "moveToFront", "getLaunchIntentForPackage", "FLAG_ACTIVITY_REORDER_TO_FRONT", "FLAG_ACTIVITY_NEW_TASK")) {
-            assertFalse("Forbidden foreground-task API: $call", automaticSources.contains(call))
-        }
+    private val directory = File("src/main/java/app/wakeupjh")
+    private val sources = directory.listFiles()!!.filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
+    private fun source(name: String) = File(directory, "$name.kt").readText()
+    @Test fun noAutomaticActivityLaunchOrTaskReordering() {
+        val automatic = directory.listFiles()!!.filter { it.extension == "kt" && it.name != "ManualPermissions.kt" }.joinToString("\n") { it.readText() }
+        for (call in listOf("startActivity", "startActivities", "startIntentSender", "moveTaskToFront", "moveToFront", "getLaunchIntentForPackage", "FLAG_ACTIVITY_REORDER_TO_FRONT", "FLAG_ACTIVITY_NEW_TASK")) assertFalse(call, automatic.contains(call))
     }
     @Test fun launcherIsTheOnlyActivityNoWakeActivity() {
         val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
@@ -19,37 +19,55 @@ class ForegroundTaskContractTest {
         assertEquals(1, activities.length)
         assertEquals(".SettingsActivity", activities.item(0).attributes.getNamedItem("android:name").nodeValue)
     }
-    @Test fun noStatusBarChangesOrCredentialResetApis() {
-        for (call in listOf("setStatusBarDisabled", "resetPassword", "setPassword", "disableKeyguard()")) assertFalse(sources.contains(call))
+    @Test fun noLockOrCredentialBypassApis() {
+        for (call in listOf("lockNow", "setStatusBarDisabled", "resetPassword", "setPassword", "requestDismissKeyguard", "ACQUIRE_CAUSES_WAKEUP", "ACTION_ADD_DEVICE_ADMIN", "Settings.System.put", "WRITE_SETTINGS")) assertFalse(call, sources.contains(call))
+        assertEquals(1, Regex("setKeyguardDisabled").findAll(sources).count())
+        assertTrue(source("LegacyAdminCleanup").contains("setKeyguardDisabled(receiver, false)"))
     }
-    @Test fun dismissalIsOnlyViaExistingWeaklyReferencedActivity() {
-        val fallback = File("src/main/java/app/wakeupjh/KeyguardDismissFallback.kt").readText()
-        assertTrue(fallback.contains("WeakReference<Activity>")); assertTrue(fallback.contains("requestDismissKeyguard")); assertTrue(fallback.contains("isKeyguardSecure"))
+    @Test fun legacyReceiverHasNoForceLockPolicy() {
+        val xml = File("src/main/res/xml/device_admin.xml").readText()
+        assertFalse(xml.contains("force-lock")); assertTrue(xml.contains("<uses-policies />"))
+        assertTrue(source("AdminReceiver").contains("LegacyAdminCleanup.run"))
     }
-    @Test fun adminConsentHasSingleExplicitButtonCaller() {
-        val settings = File("src/main/java/app/wakeupjh/SettingsActivity.kt").readText()
-        assertTrue(settings.contains("button(\"Ativar administrador do dispositivo\") { DeviceAdminActivation.open(this) }"))
-        assertEquals(1, Regex("DeviceAdminActivation\\.open\\(").findAll(sources).count())
-    }
-    @Test fun consentIntentTargetsOnlyOurAdminAndSystemUi() {
-        val manual = File("src/main/java/app/wakeupjh/DeviceAdminActivation.kt").readText()
-        for (required in listOf("ACTION_ADD_DEVICE_ADMIN", "EXTRA_DEVICE_ADMIN", "EXTRA_ADD_EXPLANATION", "AdminReceiver::class.java", "MATCH_SYSTEM_ONLY", "ApplicationInfo.FLAG_SYSTEM", "intent.component = ComponentName(info.packageName, info.name)")) assertTrue(required, manual.contains(required))
+    @Test fun manualPermissionIntentsAreSystemOnlyAndExplicit() {
+        val manual = source("ManualPermissions")
+        for (required in listOf("ACTION_MANAGE_OVERLAY_PERMISSION", "ACTION_APPLICATION_DETAILS_SETTINGS", "MATCH_SYSTEM_ONLY", "ApplicationInfo.FLAG_SYSTEM", "intent.component = ComponentName(info.packageName, info.name)", "Uri.fromParts(\"package\", activity.packageName, null)")) assertTrue(required, manual.contains(required))
         assertEquals(1, Regex("startActivity\\(").findAll(manual).count())
         assertTrue(manual.contains("ActivityNotFoundException")); assertTrue(manual.contains("SecurityException"))
     }
-    @Test fun uiRefreshesActualAndroidStateOnResume() {
-        val settings = File("src/main/java/app/wakeupjh/SettingsActivity.kt").readText()
-        val resume = settings.substringAfter("override fun onResume()")
-        assertTrue(resume.contains("refreshAdminStatus()"))
-        assertTrue(settings.contains("dpm.isAdminActive")); assertTrue(settings.contains("adminButton.visibility")); assertTrue(settings.contains("adminHint.visibility"))
-    }
-    @Test fun restrictedSettingsOnlyHasManualAppDetailsShortcut() {
-        val settings = File("src/main/java/app/wakeupjh/SettingsActivity.kt").readText()
-        val manual = File("src/main/java/app/wakeupjh/DeviceAdminActivation.kt").readText()
-        assertTrue(settings.contains("button(\"Abrir definições da app\") { DeviceAdminActivation.openAppDetails(this) }"))
-        assertEquals(1, Regex("DeviceAdminActivation\\.openAppDetails\\(").findAll(sources).count())
+    @Test fun permissionUiRefreshesAndHintsAreManual() {
+        val settings = source("SettingsActivity")
+        assertTrue(settings.substringAfter("override fun onResume()").contains("refreshPermissionStatus()"))
+        assertTrue(settings.contains("Settings.canDrawOverlays(this)"))
         assertTrue(settings.contains("Build.VERSION.SDK_INT >= 33")); assertTrue(settings.contains("Permitir definições restritas"))
-        assertTrue(manual.contains("Settings.ACTION_APPLICATION_DETAILS_SETTINGS"))
-        assertTrue(manual.contains("Uri.fromParts(\"package\", activity.packageName, null)"))
+        assertTrue(settings.contains("ManualPermissions.battery(this)"))
+    }
+    @Test fun overlayIsOpaqueAndNotTouchThroughOrFocusable() {
+        val overlay = source("BlackOverlay")
+        for (required in listOf("TYPE_APPLICATION_OVERLAY", "Color.BLACK", "PixelFormat.OPAQUE", "FLAG_NOT_FOCUSABLE", "FLAG_LAYOUT_IN_SCREEN", "FLAG_LAYOUT_NO_LIMITS", "LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS", "FLAG_KEEP_SCREEN_ON", "screenBrightness = 0.0f")) assertTrue(required, overlay.contains(required))
+        assertFalse(overlay.contains("FLAG_NOT_TOUCHABLE")); assertFalse(overlay.contains("dispatchTouchEvent"))
+        assertTrue(overlay.contains("MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL"))
+        assertTrue(overlay.contains("if (touching) { hidePending = true; return }"))
+        assertTrue(overlay.contains("removeViewImmediate"))
+    }
+    @Test fun keepOnBelongsToServiceNotForegroundAppOrMotion() {
+        val service = source("MotionService")
+        assertTrue(service.contains("PowerManager.SCREEN_BRIGHT_WAKE_LOCK"))
+        assertTrue(service.contains("PowerManager.PARTIAL_WAKE_LOCK"))
+        assertTrue(service.contains("keepOn.start(")); assertTrue(service.contains("keepOn.tick(now)")); assertTrue(service.contains("keepOn.stop()"))
+        assertFalse(service.contains("syncInteractive"))
+        assertFalse(service.substringAfter("private fun action(").substringBefore("private fun publishState").contains("Lock"))
+    }
+    @Test fun revokedOverlayPermissionStopsServiceAndSecureLockIsRespected() {
+        val service = source("MotionService")
+        assertTrue(service.contains("if (!Settings.canDrawOverlays(this@MotionService))"))
+        assertTrue(service.contains("keyguard.isKeyguardLocked"))
+        assertTrue(service.contains("overlay.close()"))
+    }
+    @Test fun cameraRetryAndStaleFrameResetArePresent() {
+        val service = source("MotionService")
+        assertTrue(service.contains("openCamera() }, 3000)"))
+        assertTrue(service.contains("now - lastFrameAt > 5000"))
+        assertTrue(service.contains("cameraReady = cameraState.type"))
     }
 }

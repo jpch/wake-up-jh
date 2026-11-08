@@ -1,6 +1,8 @@
 package app.wakeupjh
 
 import android.Manifest
+import android.app.KeyguardManager
+import android.provider.Settings
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -36,29 +38,35 @@ class MotionService : LifecycleService() {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private lateinit var settings: AppSettings
     private lateinit var state: ScreenState
-    private lateinit var keyguard: DeviceKeyguard
+    private lateinit var overlay: BlackOverlay
+    private lateinit var keepOn: KeepOnPolicy
+    private lateinit var keyguard: KeyguardManager
     private lateinit var power: PowerManager
     private lateinit var cpuLock: PowerManager.WakeLock
     private lateinit var displayLock: PowerManager.WakeLock
     private var provider: ProcessCameraProvider? = null
     private var mqtt: MqttBridge? = null
+    private var cameraReady = false
     private var started = false
     private var destroyed = false
     private var lastMotion: Long? = null
-    private var lastCpuRefresh = 0L
     private var lastFrameAt = Long.MIN_VALUE
-    private val detector = MotionDetector()
+    private var detector = MotionDetector()
     private val tick = object : Runnable {
         override fun run() {
             if (destroyed || !started) return
             val now = SystemClock.elapsedRealtime()
-            state.syncInteractive(power.isInteractive, now)
-            action(state.tick(now))
-            // Camera processing must keep running while the display sleeps. Bounded lock, released on stop.
-            if (!cpuLock.isHeld || now - lastCpuRefresh >= 5 * 60 * 1000L) {
-                cpuLock.acquire(10 * 60 * 1000L)
-                lastCpuRefresh = now
+            if (!Settings.canDrawOverlays(this@MotionService)) {
+                RuntimeStatus.message = "Permissão de sobreposição retirada; deteção parada."
+                settings.enabled = false
+                stopSelf(); return
             }
+            keepOn.tick(now)
+            // Respect power-button/PIN/system locks. Never attempt to dismiss or bypass them.
+            if (!power.isInteractive || keyguard.isKeyguardLocked || !cameraReady) {
+                overlay.hide()
+                state.command(true, now)
+            } else action(state.tick(now))
             publishState(now)
             handler.postDelayed(this, 1000)
         }
@@ -68,15 +76,26 @@ class MotionService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         settings = AppSettings(this)
-        keyguard = DeviceKeyguard(this, settings)
+        keyguard = getSystemService(KeyguardManager::class.java)
+        overlay = BlackOverlay(this) {
+            if (started && !destroyed) {
+                action(state.command(true, SystemClock.elapsedRealtime()))
+                publishState(SystemClock.elapsedRealtime())
+            }
+        }
         power = getSystemService(PowerManager::class.java)
         cpuLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wakeupjh:camera").apply { setReferenceCounted(false) }
-        displayLock = power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "wakeupjh:display").apply { setReferenceCounted(false) }
+        displayLock = power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "wakeupjh:display").apply { setReferenceCounted(false) }
+        fun adapter(lock: PowerManager.WakeLock) = object : KeepOnPolicy.Lock {
+            override val held get() = lock.isHeld
+            override fun acquire(timeout: Long) { lock.acquire(timeout) }
+            override fun release() { lock.release() }
+        }
+        keepOn = KeepOnPolicy(adapter(displayLock), adapter(cpuLock))
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        if (!settings.enabled || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            keyguard.restore()
+        if (!LegacyAdminCleanup.run(this, settings) || !Settings.canDrawOverlays(this) || !settings.enabled || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             stopSelf(); return START_NOT_STICKY
         }
         val manager = getSystemService(NotificationManager::class.java)
@@ -92,21 +111,16 @@ class MotionService : LifecycleService() {
             RuntimeStatus.message = "O Android impediu o início da câmara. Abra a app e inicie manualmente."
             stopSelf(); return START_NOT_STICKY
         }
-        if (keyguard.prepare() == KeyguardPolicy.Mode.BLOCKED) {
-            RuntimeStatus.message = "Não é possível desativar o bloqueio. Retire PIN/padrão/password nas definições Android e volte a ativar."
-            settings.enabled = false
-            stopSelf(); return START_NOT_STICKY
-        }
         if (started) return START_STICKY
         started = true
         RuntimeStatus.running = true
         RuntimeStatus.frames = 0
         state = ScreenState(settings.idleSeconds * 1000L, settings.wakePercent / 100.0, settings.keepPercent / 100.0)
-        state.syncInteractive(power.isInteractive, SystemClock.elapsedRealtime())
-        if (power.isInteractive) holdDisplay()
+        state.command(true, SystemClock.elapsedRealtime())
+        keepOn.start(SystemClock.elapsedRealtime())
         if (settings.mqttEnabled) {
             mqtt = MqttBridge(settings) { on -> handler.post {
-                if (!destroyed) { action(state.command(on, SystemClock.elapsedRealtime())); publishState(SystemClock.elapsedRealtime()) }
+                if (!destroyed && power.isInteractive && !keyguard.isKeyguardLocked) { action(state.command(on, SystemClock.elapsedRealtime())); publishState(SystemClock.elapsedRealtime()) }
             } }.also { it.start() }
         }
         handler.post(tick)
@@ -127,11 +141,16 @@ class MotionService : LifecycleService() {
                 analysis.setAnalyzer(analysisExecutor) { image -> analyze(image) }
                 val camera = p.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
                 camera.cameraInfo.cameraState.observe(this) { cameraState ->
-                    if (cameraState.error != null) RuntimeStatus.message = "Câmara indisponível; verifique permissões e reinicie a deteção."
+                    cameraReady = cameraState.type == androidx.camera.core.CameraState.Type.OPEN && cameraState.error == null
+                    if (cameraState.error != null) RuntimeStatus.message = "Deteção em pausa: câmara ocupada ou indisponível; retoma automaticamente quando possível."
+                    else if (cameraState.type == androidx.camera.core.CameraState.Type.OPEN) RuntimeStatus.message = "Câmara ativa; movimento e toque retiram o ecrã preto."
                 }
-                RuntimeStatus.message = "Câmara ativa; valide com ecrã apagado."
+                RuntimeStatus.message = "A aguardar câmara frontal (pode estar noutra app)."
             } catch (_: Exception) {
-                RuntimeStatus.message = "Falha ao abrir câmara frontal. Pare e inicie novamente."
+                cameraReady = false
+                RuntimeStatus.message = "Deteção em pausa: câmara indisponível; nova tentativa automática."
+                provider?.unbindAll()
+                handler.postDelayed({ if (!destroyed && started) openCamera() }, 3000)
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -139,6 +158,7 @@ class MotionService : LifecycleService() {
         try {
             val now = SystemClock.elapsedRealtime()
             if (lastFrameAt != Long.MIN_VALUE && now - lastFrameAt < 1000) return
+            if (lastFrameAt != Long.MIN_VALUE && now - lastFrameAt > 5000) detector = MotionDetector()
             lastFrameAt = now
             val plane = image.planes[0]
             val buffer = plane.buffer
@@ -155,38 +175,32 @@ class MotionService : LifecycleService() {
                 RuntimeStatus.frames++
                 if (score != null) {
                     RuntimeStatus.score = score
-                    state.syncInteractive(power.isInteractive, now)
+                    if (!power.isInteractive || keyguard.isKeyguardLocked) return@post
                     if (score >= settings.keepPercent / 100.0) lastMotion = now
                     val result = state.motion(score, now)
                     action(result)
-                    if (result == ScreenState.Action.NONE && state.screenOn && score >= settings.keepPercent / 100.0) holdDisplay()
                     publishState(now)
                 }
             }
         } catch (_: Exception) { RuntimeStatus.message = "Falha ao analisar frame da câmara." }
         finally { image.close() }
     }
-    private fun holdDisplay() { displayLock.acquire(settings.idleSeconds * 1000L + 2000L) }
     private fun action(action: ScreenState.Action) {
-        when (action) {
-            ScreenState.Action.WAKE -> {
-                if (keyguard.prepare() == KeyguardPolicy.Mode.BLOCKED) { stopForKeyguard(); return }
-                try { holdDisplay(); keyguard.dismissIfNeeded() }
-                catch (_: SecurityException) { RuntimeStatus.message = "O Android bloqueou o despertar do ecrã." }
+        try {
+            when (action) {
+                ScreenState.Action.WAKE -> overlay.hide()
+                ScreenState.Action.SLEEP -> overlay.show()
+                ScreenState.Action.NONE -> Unit
             }
-            ScreenState.Action.SLEEP -> {
-                if (displayLock.isHeld) displayLock.release()
-                if (!keyguard.screenOff()) stopForKeyguard()
-            }
-            ScreenState.Action.NONE -> Unit
+        } catch (_: RuntimeException) {
+            RuntimeStatus.message = "Não foi possível mostrar o ecrã preto. Verifique Mostrar sobre outras apps."
+            settings.enabled = false
+            stopSelf()
         }
     }
-    private fun stopForKeyguard() {
-        RuntimeStatus.message = "Deteção parada: não foi possível apagar sem bloqueio. Verifique administrador, PIN e opção de keyguard."
-        settings.enabled = false
-        stopSelf()
+    private fun publishState(now: Long) {
+        mqtt?.state(lastMotion?.let { now - it < 2000 } ?: false, power.isInteractive && !overlay.visible)
     }
-    private fun publishState(now: Long) { mqtt?.state(lastMotion?.let { now - it < 2000 } ?: false, power.isInteractive) }
     override fun onDestroy() {
         destroyed = true
         RuntimeStatus.running = false
@@ -194,9 +208,8 @@ class MotionService : LifecycleService() {
         provider?.unbindAll()
         analysisExecutor.shutdownNow()
         mqtt?.close()
-        if (::cpuLock.isInitialized && cpuLock.isHeld) cpuLock.release()
-        if (::displayLock.isInitialized && displayLock.isHeld) displayLock.release()
-        if (::keyguard.isInitialized && !keyguard.restore()) RuntimeStatus.message = "Não foi possível repor o keyguard; volte a abrir a app como Device Owner."
+        try { if (::overlay.isInitialized) overlay.close() }
+        finally { if (::keepOn.isInitialized) keepOn.stop() }
         super.onDestroy()
     }
 }
