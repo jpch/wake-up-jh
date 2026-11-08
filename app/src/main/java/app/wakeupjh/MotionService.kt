@@ -4,8 +4,6 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -38,6 +36,7 @@ class MotionService : LifecycleService() {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private lateinit var settings: AppSettings
     private lateinit var state: ScreenState
+    private lateinit var keyguard: DeviceKeyguard
     private lateinit var power: PowerManager
     private lateinit var cpuLock: PowerManager.WakeLock
     private lateinit var displayLock: PowerManager.WakeLock
@@ -69,6 +68,7 @@ class MotionService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         settings = AppSettings(this)
+        keyguard = DeviceKeyguard(this, settings)
         power = getSystemService(PowerManager::class.java)
         cpuLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wakeupjh:camera").apply { setReferenceCounted(false) }
         displayLock = power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "wakeupjh:display").apply { setReferenceCounted(false) }
@@ -76,6 +76,7 @@ class MotionService : LifecycleService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         if (!settings.enabled || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            keyguard.restore()
             stopSelf(); return START_NOT_STICKY
         }
         val manager = getSystemService(NotificationManager::class.java)
@@ -89,6 +90,11 @@ class MotionService : LifecycleService() {
             else startForeground(1, notification)
         } catch (_: RuntimeException) {
             RuntimeStatus.message = "O Android impediu o início da câmara. Abra a app e inicie manualmente."
+            stopSelf(); return START_NOT_STICKY
+        }
+        if (keyguard.prepare() == KeyguardPolicy.Mode.BLOCKED) {
+            RuntimeStatus.message = "Não é possível desativar o bloqueio. Retire PIN/padrão/password nas definições Android e volte a ativar."
+            settings.enabled = false
             stopSelf(); return START_NOT_STICKY
         }
         if (started) return START_STICKY
@@ -163,17 +169,22 @@ class MotionService : LifecycleService() {
     private fun holdDisplay() { displayLock.acquire(settings.idleSeconds * 1000L + 2000L) }
     private fun action(action: ScreenState.Action) {
         when (action) {
-            ScreenState.Action.WAKE -> try { holdDisplay() } catch (_: SecurityException) { RuntimeStatus.message = "O Android bloqueou o despertar do ecrã." }
+            ScreenState.Action.WAKE -> {
+                if (keyguard.prepare() == KeyguardPolicy.Mode.BLOCKED) { stopForKeyguard(); return }
+                try { holdDisplay(); keyguard.dismissIfNeeded() }
+                catch (_: SecurityException) { RuntimeStatus.message = "O Android bloqueou o despertar do ecrã." }
+            }
             ScreenState.Action.SLEEP -> {
                 if (displayLock.isHeld) displayLock.release()
-                val dpm = getSystemService(DevicePolicyManager::class.java)
-                val admin = ComponentName(this, AdminReceiver::class.java)
-                if (dpm.isAdminActive(admin)) {
-                    try { dpm.lockNow() } catch (_: SecurityException) { RuntimeStatus.message = "Sem autorização para apagar o ecrã." }
-                } else RuntimeStatus.message = "Ative Administrador do dispositivo para apagar o ecrã."
+                if (!keyguard.screenOff()) stopForKeyguard()
             }
             ScreenState.Action.NONE -> Unit
         }
+    }
+    private fun stopForKeyguard() {
+        RuntimeStatus.message = "Deteção parada: não foi possível apagar sem bloqueio. Verifique administrador, PIN e opção de keyguard."
+        settings.enabled = false
+        stopSelf()
     }
     private fun publishState(now: Long) { mqtt?.state(lastMotion?.let { now - it < 2000 } ?: false, power.isInteractive) }
     override fun onDestroy() {
@@ -185,6 +196,7 @@ class MotionService : LifecycleService() {
         mqtt?.close()
         if (::cpuLock.isInitialized && cpuLock.isHeld) cpuLock.release()
         if (::displayLock.isInitialized && displayLock.isHeld) displayLock.release()
+        if (::keyguard.isInitialized && !keyguard.restore()) RuntimeStatus.message = "Não foi possível repor o keyguard; volte a abrir a app como Device Owner."
         super.onDestroy()
     }
 }

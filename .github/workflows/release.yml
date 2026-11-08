@@ -30,7 +30,7 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'
       - run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
-      - name: Publish prototype APK
+      - name: Publish APK
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -39,4 +39,4 @@ jobs:
           APK="wake-up-jh-${TAG}-debug.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$APK"
           sha256sum "$APK" > "$APK.sha256"
-          gh release create "$TAG" "$APK" "$APK.sha256" --verify-tag --prerelease --title "Wake-up JH $TAG — protótipo" --notes-file docs/RELEASE_NOTES.md
+          gh release create "$TAG" "$APK" "$APK.sha256" --verify-tag --latest --title "Wake-up JH $TAG" --notes-file docs/RELEASE_NOTES.md

@@ -6,7 +6,9 @@ import android.content.Intent
 
 class AdminReceiver : DeviceAdminReceiver() {
     override fun onDisabled(context: Context, intent: Intent) {
-        AppSettings(context).enabled = false
+        val settings = AppSettings(context)
+        settings.enabled = false
+        DeviceKeyguard(context, settings).restore()
         context.stopService(Intent(context, MotionService::class.java))
     }
 }

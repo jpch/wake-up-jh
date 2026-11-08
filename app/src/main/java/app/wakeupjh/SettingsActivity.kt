@@ -20,6 +20,7 @@ class SettingsActivity : Activity() {
     private lateinit var settings: AppSettings
     private lateinit var contentLayout: LinearLayout
     private lateinit var enabled: Switch
+    private lateinit var disableKeyguard: Switch
     private lateinit var timeout: EditText
     private lateinit var wake: EditText
     private lateinit var keep: EditText
@@ -46,10 +47,12 @@ class SettingsActivity : Activity() {
         settings = AppSettings(this)
         contentLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 32) }
         setContentView(ScrollView(this).apply { addView(contentLayout) })
-        text("Wake-up JH · 0.1.0", 24f)
+        text("Wake-up JH · 0.1.1", 24f)
         text("Análise local da câmara frontal, sem gravar imagens. Não altera o brilho. Para usar, permita câmara e notificações e ative o administrador do dispositivo.")
         status = text("")
         enabled = toggle("Ativar deteção", settings.enabled)
+        disableKeyguard = toggle("Desativar ecrã de bloqueio", settings.disableKeyguard)
+        text("Apagar o ecrã não é bloquear. Como dono do dispositivo, esta opção remove o keyguard enquanto a deteção está ativa e repõe-o ao parar. Ligada por omissão no modo dono. Nunca remove PIN/padrão/password: retire-os manualmente. Sem dono, o Android pode limitar a remoção do ecrã Deslizar; recomenda-se bloqueio Nenhum nas definições.")
         timeout = field("Segundos sem movimento (5–3600)", settings.idleSeconds.toString(), true)
         text("Sensibilidade: percentagem de píxeis alterados; menor = mais sensível. O limiar de manter ligado deve ser ≤ ao de acender.")
         wake = field("Acender: % de píxeis (1–100)", settings.wakePercent.toString(), true)
@@ -67,13 +70,12 @@ class SettingsActivity : Activity() {
         tls = toggle("TLS: validar certificado e nome do servidor", settings.tls)
         text("Sem TLS, credenciais e comandos circulam sem cifra. Use apenas numa LAN de confiança e dê a cada tablet um utilizador/ACL próprios. Porta habitual: 8883 com TLS; 1883 sem TLS.")
         button("Permitir câmara e notificações") { requestRuntimePermissions() }
-        button("Ativar Administrador do dispositivo") {
-            startActivity(Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, ComponentName(this, AdminReceiver::class.java)))
-        }
+        text("Sem modo dono, ative manualmente Wake-up JH nas definições Android → Segurança → Apps de administração do dispositivo. A app não abre outras atividades nem traz aplicações para a frente.")
         button("Guardar e aplicar") { save() }
         button("Parar já") {
             settings.enabled = false; enabled.isChecked = false
             stopService(Intent(this, MotionService::class.java))
+            if (!DeviceKeyguard(this, settings).restore()) Toast.makeText(this, "Não foi possível repor o keyguard. Verifique o modo dono.", Toast.LENGTH_LONG).show()
         }
         text("Depois de iniciar, volte à app que pretende mostrar. As definições não abrem essa app automaticamente. Num Android recente, poderá ter de iniciar manualmente após reiniciar o tablet.")
     }
@@ -116,13 +118,33 @@ class SettingsActivity : Activity() {
         settings.deviceName = name; settings.mqttEnabled = mqtt.isChecked
         settings.host = hostname; settings.port = p; settings.user = user.text.toString()
         settings.password = password.text.toString(); settings.tls = tls.isChecked
+        settings.disableKeyguard = disableKeyguard.isChecked
         settings.enabled = enabled.isChecked
+        val keyguard = DeviceKeyguard(this, settings)
+        if (!settings.enabled || !settings.disableKeyguard) {
+            if (!keyguard.restore()) { error("Não foi possível repor o keyguard. Verifique o modo dono."); return }
+        }
+        if (settings.enabled && keyguard.prepare() == KeyguardPolicy.Mode.BLOCKED) {
+            settings.enabled = false; enabled.isChecked = false
+            error("O Android recusou desativar o bloqueio. Retire PIN/padrão/password manualmente e volte a ativar.")
+            return
+        }
         if (settings.enabled) {
             handler.post { try { ContextCompat.startForegroundService(this, Intent(this, MotionService::class.java)) }
-                catch (_: RuntimeException) { error("O Android bloqueou o início. Tente novamente com a app aberta.") } }
+                catch (_: RuntimeException) {
+                    settings.enabled = false; enabled.isChecked = false
+                    DeviceKeyguard(this, settings).restore()
+                    error("O Android bloqueou o início. Tente novamente com a app aberta.")
+                } }
         }
         Toast.makeText(this, "Definições guardadas", Toast.LENGTH_SHORT).show()
     }
-    override fun onResume() { super.onResume(); handler.post(refresh) }
-    override fun onPause() { handler.removeCallbacks(refresh); super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        if (!settings.enabled && !DeviceKeyguard(this, settings).restore()) Toast.makeText(this, "Reposição do keyguard pendente. Verifique o modo dono.", Toast.LENGTH_LONG).show()
+        KeyguardDismissFallback.attach(this)
+        if (settings.enabled) DeviceKeyguard(this, settings).dismissIfNeeded()
+        handler.post(refresh)
+    }
+    override fun onPause() { KeyguardDismissFallback.detach(this); handler.removeCallbacks(refresh); super.onPause() }
 }
