@@ -2,10 +2,9 @@ package app.wakeupjh
 
 import android.Manifest
 import android.app.Activity
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -20,7 +19,6 @@ class SettingsActivity : Activity() {
     private lateinit var settings: AppSettings
     private lateinit var contentLayout: LinearLayout
     private lateinit var enabled: Switch
-    private lateinit var disableKeyguard: Switch
     private lateinit var timeout: EditText
     private lateinit var wake: EditText
     private lateinit var keep: EditText
@@ -32,15 +30,11 @@ class SettingsActivity : Activity() {
     private lateinit var password: EditText
     private lateinit var tls: Switch
     private lateinit var status: TextView
-    private lateinit var adminStatus: TextView
-    private lateinit var adminButton: Button
-    private lateinit var adminHint: TextView
-    private lateinit var restrictedSettingsHint: TextView
-    private lateinit var appDetailsButton: Button
+    private lateinit var overlayStatus: TextView
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
-            refreshAdminStatus()
+            refreshPermissionStatus()
             status.text = "${if (RuntimeStatus.running) "Em execução" else "Parado"}\n" +
                 "${RuntimeStatus.message}\nFrames: ${RuntimeStatus.frames} · Movimento: ${"%.1f".format(RuntimeStatus.score * 100)}%"
             handler.postDelayed(this, 1000)
@@ -50,20 +44,20 @@ class SettingsActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         settings = AppSettings(this)
-        contentLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 32) }
+        contentLayout = LinearLayout(this).apply { filterTouchesWhenObscured = true; orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 32) }
         setContentView(ScrollView(this).apply { addView(contentLayout) })
-        text("Wake-up JH · 0.1.3", 24f)
-        text("Análise local da câmara frontal, sem gravar imagens. Não altera o brilho. Para usar, permita câmara e notificações e ative o administrador do dispositivo.")
-        adminStatus = text("", 20f)
-        adminButton = button("Ativar administrador do dispositivo") { DeviceAdminActivation.open(this) }
-        restrictedSettingsHint = text("Se o Android negar: Definições > Apps > Wake-up JH > ⋮ > Permitir definições restritas. Esta opção depende da versão/fabricante e só o utilizador a pode autorizar.")
-        appDetailsButton = button("Abrir definições da app") { DeviceAdminActivation.openAppDetails(this) }
-        text("O Android exige autorização de administrador para a API que apaga o ecrã, mesmo sem o bloquear. Este botão abre o pedido oficial: pode aceitar ou cancelar. Não transforma a app em dona do dispositivo.")
-        adminHint = text("Modo Administrador: nas definições Android, escolha bloqueio do ecrã Nenhum para acordar diretamente na app que já estava à frente.")
+        LegacyAdminCleanup.run(this, settings)
+        text("Wake-up JH · 0.1.4", 24f)
+        text("Análise local da câmara frontal, sem gravar imagens. O ecrã permanece ligado; uma camada preta com brilho mínimo simula o repouso, sem bloquear nem abrir outra app.")
+        overlayStatus = text("", 20f)
+        button("Permitir Mostrar sobre outras apps") { ManualPermissions.overlay(this) }
+        if (Build.VERSION.SDK_INT >= 33) text("Se o Android negar: Definições > Apps > Wake-up JH > ⋮ > Permitir definições restritas (se disponível). Só o utilizador pode autorizar.")
+        button("Abrir definições da app") { ManualPermissions.details(this) }
+        button("Bateria: configurar Sem restrições") { ManualPermissions.battery(this) }
+        text("Na ficha Android, abra Bateria e escolha Sem restrições, se disponível. O caminho varia com o fabricante. Manter ecrã e câmara ligados consome energia.")
+        text("O preto ocupa toda a área permitida, incluindo recortes. O Android pode manter barras, gestos e indicadores de privacidade por cima; a app não contorna estas proteções.")
         status = text("")
         enabled = toggle("Ativar deteção", settings.enabled)
-        disableKeyguard = toggle("Desativar ecrã de bloqueio", settings.disableKeyguard)
-        text("Apagar o ecrã não é bloquear. Como dono do dispositivo, esta opção remove o keyguard enquanto a deteção está ativa e repõe-o ao parar. Ligada por omissão no modo dono. Nunca remove PIN/padrão/password: retire-os manualmente. Sem dono, o Android pode limitar a remoção do ecrã Deslizar; recomenda-se bloqueio Nenhum nas definições.")
         timeout = field("Segundos sem movimento (5–3600)", settings.idleSeconds.toString(), true)
         text("Sensibilidade: percentagem de píxeis alterados; menor = mais sensível. O limiar de manter ligado deve ser ≤ ao de acender.")
         wake = field("Acender: % de píxeis (1–100)", settings.wakePercent.toString(), true)
@@ -85,7 +79,6 @@ class SettingsActivity : Activity() {
         button("Parar já") {
             settings.enabled = false; enabled.isChecked = false
             stopService(Intent(this, MotionService::class.java))
-            if (!DeviceKeyguard(this, settings).restore()) Toast.makeText(this, "Não foi possível repor o keyguard. Verifique o modo dono.", Toast.LENGTH_LONG).show()
         }
         text("Depois de iniciar, volte à app que pretende mostrar. As definições não abrem essa app automaticamente. Num Android recente, poderá ter de iniciar manualmente após reiniciar o tablet.")
     }
@@ -101,16 +94,8 @@ class SettingsActivity : Activity() {
     }
     private fun toggle(label: String, value: Boolean): Switch = Switch(this).apply { text = label; isChecked = value; setPadding(0, 16, 0, 16); contentLayout.addView(this) }
     private fun button(label: String, action: () -> Unit): Button = Button(this).apply { text = label; setOnClickListener { action() }; contentLayout.addView(this) }
-    private fun refreshAdminStatus() {
-        val dpm = getSystemService(DevicePolicyManager::class.java)
-        val access = AdminAccess.from(dpm.isDeviceOwnerApp(packageName), dpm.isAdminActive(ComponentName(this, AdminReceiver::class.java)))
-        adminStatus.text = getString(R.string.admin_access_status, access.label)
-        adminButton.isEnabled = access.canActivate
-        adminButton.visibility = if (access.canActivate) View.VISIBLE else View.GONE
-        adminHint.visibility = if (access.needsNoLockHint) View.VISIBLE else View.GONE
-        val restrictedVisibility = if (access.canActivate && Build.VERSION.SDK_INT >= 33) View.VISIBLE else View.GONE
-        restrictedSettingsHint.visibility = restrictedVisibility
-        appDetailsButton.visibility = restrictedVisibility
+    private fun refreshPermissionStatus() {
+        overlayStatus.text = if (Settings.canDrawOverlays(this)) "Mostrar sobre outras apps: permitido" else "Mostrar sobre outras apps: por autorizar"
     }
     private fun requestRuntimePermissions() {
         val permissions = mutableListOf(Manifest.permission.CAMERA)
@@ -131,30 +116,19 @@ class SettingsActivity : Activity() {
         if (p == null || p !in 1..65535 || (mqtt.isChecked && !MqttInput.validHost(hostname))) { error("Host ou porta MQTT inválidos."); return }
         if (enabled.isChecked && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestRuntimePermissions(); error("Conceda a câmara e volte a guardar."); return }
         if (mqtt.isChecked && Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) { requestRuntimePermissions(); error("Permita acesso à rede local para MQTT e volte a guardar."); return }
-        val dpm = getSystemService(DevicePolicyManager::class.java)
-        if (enabled.isChecked && !dpm.isAdminActive(ComponentName(this, AdminReceiver::class.java))) { error("Ative primeiro Administrador do dispositivo."); return }
+        if (!LegacyAdminCleanup.run(this, settings)) { error("Migração da administração pendente; volte a abrir a app."); return }
+        if (enabled.isChecked && !Settings.canDrawOverlays(this)) { error("Permita primeiro Mostrar sobre outras apps."); return }
         // Stop fully before allowing a new configuration; a restart is queued after onDestroy.
         stopService(Intent(this, MotionService::class.java))
         settings.idleSeconds = idle; settings.wakePercent = w; settings.keepPercent = k
         settings.deviceName = name; settings.mqttEnabled = mqtt.isChecked
         settings.host = hostname; settings.port = p; settings.user = user.text.toString()
         settings.password = password.text.toString(); settings.tls = tls.isChecked
-        settings.disableKeyguard = disableKeyguard.isChecked
         settings.enabled = enabled.isChecked
-        val keyguard = DeviceKeyguard(this, settings)
-        if (!settings.enabled || !settings.disableKeyguard) {
-            if (!keyguard.restore()) { error("Não foi possível repor o keyguard. Verifique o modo dono."); return }
-        }
-        if (settings.enabled && keyguard.prepare() == KeyguardPolicy.Mode.BLOCKED) {
-            settings.enabled = false; enabled.isChecked = false
-            error("O Android recusou desativar o bloqueio. Retire PIN/padrão/password manualmente e volte a ativar.")
-            return
-        }
         if (settings.enabled) {
             handler.post { try { ContextCompat.startForegroundService(this, Intent(this, MotionService::class.java)) }
                 catch (_: RuntimeException) {
                     settings.enabled = false; enabled.isChecked = false
-                    DeviceKeyguard(this, settings).restore()
                     error("O Android bloqueou o início. Tente novamente com a app aberta.")
                 } }
         }
@@ -162,11 +136,9 @@ class SettingsActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
-        refreshAdminStatus()
-        if (!settings.enabled && !DeviceKeyguard(this, settings).restore()) Toast.makeText(this, "Reposição do keyguard pendente. Verifique o modo dono.", Toast.LENGTH_LONG).show()
-        KeyguardDismissFallback.attach(this)
-        if (settings.enabled) DeviceKeyguard(this, settings).dismissIfNeeded()
+        refreshPermissionStatus()
+        LegacyAdminCleanup.run(this, settings)
         handler.post(refresh)
     }
-    override fun onPause() { KeyguardDismissFallback.detach(this); handler.removeCallbacks(refresh); super.onPause() }
+    override fun onPause() { handler.removeCallbacks(refresh); super.onPause() }
 }

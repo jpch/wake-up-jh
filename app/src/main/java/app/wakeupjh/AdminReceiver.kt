@@ -4,11 +4,10 @@ import android.app.admin.DeviceAdminReceiver
 import android.content.Context
 import android.content.Intent
 
+/** Compatibility component for updates from <=0.1.3. No policies; never used to lock. */
 class AdminReceiver : DeviceAdminReceiver() {
-    override fun onDisabled(context: Context, intent: Intent) {
-        val settings = AppSettings(context)
-        settings.enabled = false
-        DeviceKeyguard(context, settings).restore()
-        context.stopService(Intent(context, MotionService::class.java))
+    override fun onEnabled(context: Context, intent: Intent) {
+        // Even a manual activation through Android settings is immediately relinquished.
+        LegacyAdminCleanup.run(context, AppSettings(context))
     }
 }

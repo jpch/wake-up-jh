@@ -1,18 +1,12 @@
 package app.wakeupjh
 
-/** Monotonic clock supplied by caller. Only actual motion renews the idle deadline. */
+/** Visual state, never PowerManager.isInteractive: black does not mean physical sleep. */
 class ScreenState(private val idleMillis: Long, private val wakeThreshold: Double, private val keepThreshold: Double) {
     init { require(idleMillis > 0); require(keepThreshold > 0 && keepThreshold <= wakeThreshold && wakeThreshold <= 1) }
     enum class Action { NONE, WAKE, SLEEP }
     var screenOn = false
         private set
     private var lastActive = 0L
-    fun syncInteractive(interactive: Boolean, now: Long) {
-        if (interactive != screenOn) {
-            screenOn = interactive
-            if (interactive) lastActive = now
-        }
-    }
     fun motion(score: Double, now: Long): Action {
         if (!score.isFinite() || score < 0 || score > 1) return Action.NONE
         if (score >= if (screenOn) keepThreshold else wakeThreshold) {

@@ -1,8 +1,14 @@
-## v0.1.3 — assinatura fixa para atualizações estáveis
+# Wake-up JH v0.1.4
 
-- APK release não depurável, assinado com uma chave fixa RSA 4096 (CN genérico, validade 40 anos); impressão digital pública do certificado no README.
-- Segredos apenas no passo de assinatura de tags em main; nenhum segredo em PRs/forks. Keystore temporária privada e eliminada no fim, sem passwords em argumentos/logs/repositório.
-- Testes/lint anteriores à exposição da chave; build assinado offline, sem daemon/caches de configuração/build. Publicação bloqueada se assinatura, certificado, pacote, versão ou estado não depurável não corresponderem.
-- APK `wake-up-jh-v0.1.3.apk` e checksum SHA-256; release normal/latest, não pré-release.
-- **Esta migração ainda exige desinstalar a versão debug anterior uma vez** (perde definições/identidade MQTT; revogar Administrador; como Dono pode ser necessária reposição de fábrica). As atualizações futuras com esta chave instalam por cima e preservam dados. Consultar README antes de remover.
-- Funcionalidades v0.1.2 preservadas: ativação manual de administrador, atalho de definições restritas, ecrã apagado sem keyguard e sem abrir/trazer apps para a frente. Compatibilidade física da câmara/tablet continua por validar.
+- Ecrã preto opaco com brilho mínimo por janela, sem alterar brilho global nem bloquear o tablet.
+- Movimento ou toque retiram o preto; o primeiro gesto é consumido e não carrega na app abaixo. Nunca abre outra app.
+- Ecrã mantido ligado durante o serviço, mesmo com outra app à frente. Parar remove preto e liberta locks.
+- Sem ativação de administrador/dono; migração restaura keyguard antes de remover os papéis antigos. Receiver sem políticas apenas para atualizar de versões anteriores, desativado depois de confirmada a remoção.
+- Botões PT-PT para sobreposição e configurações de bateria; mantém sensibilidades, 30s, nome, MQTT opcional/discovery e autostart sujeito ao Android.
+- Câmara ocupada aguarda e tenta retomar automaticamente.
+
+**Atualizar:** parar deteção na v0.1.3, instalar por cima (mesma chave fixa), abrir a app para migrar, permitir Mostrar sobre outras apps e câmara, escolher bateria Sem restrições e guardar/iniciar. Não desinstalar nem repor de fábrica.
+
+**Limites:** sem testes físicos/instrumentados nesta versão. As barras/gestos/indicadores de privacidade e janelas protegidas podem continuar por cima: uma sobreposição normal não os pode tapar universalmente. Brilho mínimo, competição de câmara e lock de ecrã legado exigem teste no tablet. Não é suspensão real nem garantia de poupança de bateria; botão de energia/PIN/políticas de sistema continuam a funcionar. Ver README e checklist.
+
+APK release não depurável, assinado com a chave fixa da v0.1.3; ficheiro .sha256 incluído. Testes de lógica/contrato e CI não substituem ensaio físico.
