@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   build:
+    if: github.repository == 'jpch/wake-up-jh' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -29,14 +30,29 @@ jobs:
         with:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'
-      - run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+      - name: Validate without signing secrets
+        run: |
+          python3 -m unittest discover -s scripts/tests -v
+          ./gradlew --no-daemon --no-configuration-cache assembleRelease testDebugUnitTest lintDebug lintRelease
+      - name: Build signed release
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: python3 scripts/build_signed_release.py
+      - name: Verify fixed certificate and release metadata
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 scripts/verify_release_apk.py app/build/outputs/apk/release/app-release.apk "$TAG" --apksigner "$ANDROID_HOME/build-tools/37.0.0/apksigner" --aapt "$ANDROID_HOME/build-tools/37.0.0/aapt"
       - name: Publish APK
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          APK="wake-up-jh-${TAG}-debug.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$APK"
+          APK="wake-up-jh-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
           sha256sum "$APK" > "$APK.sha256"
           gh release create "$TAG" "$APK" "$APK.sha256" --verify-tag --latest --title "Wake-up JH $TAG" --notes-file docs/RELEASE_NOTES.md

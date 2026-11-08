@@ -52,7 +52,7 @@ class SettingsActivity : Activity() {
         settings = AppSettings(this)
         contentLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 32) }
         setContentView(ScrollView(this).apply { addView(contentLayout) })
-        text("Wake-up JH · 0.1.2", 24f)
+        text("Wake-up JH · 0.1.3", 24f)
         text("Análise local da câmara frontal, sem gravar imagens. Não altera o brilho. Para usar, permita câmara e notificações e ative o administrador do dispositivo.")
         adminStatus = text("", 20f)
         adminButton = button("Ativar administrador do dispositivo") { DeviceAdminActivation.open(this) }

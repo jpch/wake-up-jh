@@ -72,7 +72,7 @@ class MqttBridge(private val settings: AppSettings, private val command: (Boolea
     private fun discover() {
         val id = settings.deviceId
         val device = JSONObject().put("identifiers", org.json.JSONArray().put("wakeupjh_$id"))
-            .put("name", settings.deviceName).put("manufacturer", "Wake-up JH").put("model", "Android motion utility").put("sw_version", "0.1.2")
+            .put("name", settings.deviceName).put("manufacturer", "Wake-up JH").put("model", "Android motion utility").put("sw_version", "0.1.3")
         for ((component, entity) in listOf("binary_sensor" to "motion", "switch" to "screen")) {
             val json = JSONObject().put("name", if (entity == "motion") "Movimento" else "Ecrã")
                 .put("unique_id", "wakeupjh_${id}_$entity").put("device", device)

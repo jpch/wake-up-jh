@@ -1,9 +1,8 @@
-## v0.1.2 — ativação de administrador diretamente nas definições
+## v0.1.3 — assinatura fixa para atualizações estáveis
 
-- Botão destacado «Ativar administrador do dispositivo» abre o pedido oficial Android, com explicação PT-PT e confirmação/cancelamento pelo utilizador.
-- Estado Dono / Administrador / Inativo atualizado ao regressar à app; botão oculto quando já ativo. Modo Administrador mostra aviso para escolher bloqueio Android «Nenhum».
-- Android 13+: indicação «Se o Android negar: Definições > Apps > Wake-up JH > ⋮ > Permitir definições restritas» e botão «Abrir definições da app». A autorização permanece manual; não contorna restrições do sistema.
-- Explicação de que administrador continua necessário à API de apagar o ecrã, mesmo sem o bloquear. Estes atalhos não transformam a app em Device Owner.
-- Única exceção à regra de não abrir atividades: cliques explícitos nestes dois botões abrem exclusivamente ecrãs oficiais de sistema. Movimento, MQTT e despertar não abrem/reabrem/trazem nenhuma app para a frente. Comportamento sem keyguard da v0.1.1 mantido.
-
-Release normal/latest, APK debug-signed e checksum SHA-256. Chave debug efémera: atualizar de versões anteriores pode exigir reinstalação/reposição em modo dono. Sem novos segredos de assinatura. Teste físico da nova ativação/restrições permanece pendente nesta box; ver README.
+- APK release não depurável, assinado com uma chave fixa RSA 4096 (CN genérico, validade 40 anos); impressão digital pública do certificado no README.
+- Segredos apenas no passo de assinatura de tags em main; nenhum segredo em PRs/forks. Keystore temporária privada e eliminada no fim, sem passwords em argumentos/logs/repositório.
+- Testes/lint anteriores à exposição da chave; build assinado offline, sem daemon/caches de configuração/build. Publicação bloqueada se assinatura, certificado, pacote, versão ou estado não depurável não corresponderem.
+- APK `wake-up-jh-v0.1.3.apk` e checksum SHA-256; release normal/latest, não pré-release.
+- **Esta migração ainda exige desinstalar a versão debug anterior uma vez** (perde definições/identidade MQTT; revogar Administrador; como Dono pode ser necessária reposição de fábrica). As atualizações futuras com esta chave instalam por cima e preservam dados. Consultar README antes de remover.
+- Funcionalidades v0.1.2 preservadas: ativação manual de administrador, atalho de definições restritas, ecrã apagado sem keyguard e sem abrir/trazer apps para a frente. Compatibilidade física da câmara/tablet continua por validar.
