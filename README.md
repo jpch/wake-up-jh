@@ -33,7 +33,7 @@ Não inclui browser, bloqueio de quiosque, PIN de manutenção, reconhecimento f
 3. Abrir **Wake-up JH**, conceder **Câmara** e **Notificações**. Verificar que o estado indica `Dono: true`. O dono já tem a função de administrador; o botão de ativação não é necessário nesse caso.
 4. Ativar deteção, ajustar tempo/sensibilidades, dar um nome ao tablet e premir **Guardar e aplicar**. Começa desativada por segurança. Aceder às definições do tablet para permitir execução sem restrições de bateria se o fabricante o exigir.
 5. Abrir Home Assistant (ou qualquer outra app). O serviço não lança nem fecha essa app. O Home Assistant não é obrigatório.
-6. Validar o checklist abaixo antes de deixar o tablet sem supervisão. Para um painel sem interação ao acordar, não configurar PIN/padrão de bloqueio: `lockNow()` pode exigir desbloqueio e a app não contorna o keyguard.
+6. Validar o checklist abaixo antes de deixar o tablet sem supervisão. Para um painel sem interação ao acordar, nas definições Android escolher bloqueio do ecrã **Nenhum** (não Deslizar/PIN/padrão): `lockNow()` pode exigir desbloqueio e a app não contorna o keyguard.
 
 ### Alternativa: apenas administrador do dispositivo
 

@@ -46,6 +46,7 @@ class MotionService : LifecycleService() {
     private var started = false
     private var destroyed = false
     private var lastMotion: Long? = null
+    private var lastCpuRefresh = 0L
     private var lastFrameAt = Long.MIN_VALUE
     private val detector = MotionDetector()
     private val tick = object : Runnable {
@@ -55,7 +56,10 @@ class MotionService : LifecycleService() {
             state.syncInteractive(power.isInteractive, now)
             action(state.tick(now))
             // Camera processing must keep running while the display sleeps. Bounded lock, released on stop.
-            if (!cpuLock.isHeld) cpuLock.acquire(10 * 60 * 1000L)
+            if (!cpuLock.isHeld || now - lastCpuRefresh >= 5 * 60 * 1000L) {
+                cpuLock.acquire(10 * 60 * 1000L)
+                lastCpuRefresh = now
+            }
             publishState(now)
             handler.postDelayed(this, 1000)
         }

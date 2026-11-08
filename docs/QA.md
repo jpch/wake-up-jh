@@ -22,6 +22,8 @@ Os testes cobrem warm-up, cópia dos frames, luma unsigned, ruído, limiares exa
 - Manifest implicava câmara traseira por omissão: declaradas features traseira/autofocus opcionais e frontal obrigatória.
 - Regras modernas de transferência/backup em falta: exclusão explícita de todos os dados da app.
 - Repetição de falha de primeira ligação MQTT: retry agendado de 10s fora da thread da câmara; reconexão de ligações estabelecidas pelo cliente.
+- Wake lock parcial: renovação preventiva a cada 5 minutos com prazo de 10 minutos, para evitar uma janela de suspensão ao expirar. Libertação no stop mantida.
+- CI: setup-android v3 tentava instalar o pacote legado `tools`, já indisponível. Atualizado para v4/Node24; checkout/setup-java para v5, todos fixados por SHA.
 - SDK inicialmente 36: atualizado para Android 17/API 37 e adicionada permissão de rede local pedida apenas para MQTT.
 
 ## Revisão de código
