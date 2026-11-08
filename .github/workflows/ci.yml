@@ -24,7 +24,8 @@ jobs:
         with:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'
-      - run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+      - run: python3 -m unittest discover -s scripts/tests -v
+      - run: ./gradlew --no-daemon --no-configuration-cache assembleDebug testDebugUnitTest lintDebug
       - name: Unit test summary
         if: always()
         run: |

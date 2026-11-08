@@ -1,8 +1,8 @@
 # Wake-up JH
 
-Protótipo Android (Kotlin), **v0.1.2**, para um tablet dedicado. A câmara frontal deteta movimento localmente e controla o ecrã sem substituir a aplicação aberta (por exemplo, Home Assistant). Repositório privado; o APK descarrega-se diretamente nas [releases](https://github.com/jpch/wake-up-jh/releases).
+Protótipo Android (Kotlin), **v0.1.3**, para um tablet dedicado. A câmara frontal deteta movimento localmente e controla o ecrã sem substituir a aplicação aberta (por exemplo, Home Assistant). Repositório privado; o APK descarrega-se diretamente nas [releases](https://github.com/jpch/wake-up-jh/releases).
 
-> **Primeiro validar no tablet.** Não foi testado num dispositivo físico. Alguns fabricantes suspendem a câmara com o ecrã realmente apagado. Ser dono do dispositivo não elimina essa limitação. A v0.1.2 é uma release normal marcada como latest, mas a compatibilidade física continua por validar; não é uma garantia de funcionamento em todos os tablets.
+> **Primeiro validar no tablet.** Não foi testado num dispositivo físico. Alguns fabricantes suspendem a câmara com o ecrã realmente apagado. Ser dono do dispositivo não elimina essa limitação. A v0.1.3 é uma release normal marcada como latest, mas a compatibilidade física continua por validar; não é uma garantia de funcionamento em todos os tablets.
 
 ## O que faz
 
@@ -23,10 +23,10 @@ Não inclui browser, bloqueio de quiosque, PIN de manutenção, reconhecimento f
 **Aviso: a reposição de fábrica apaga os dados do tablet.** Faça cópias e execute estes passos manualmente apenas num tablet dedicado.
 
 1. Repor o tablet de fábrica. Concluir a configuração sem adicionar contas Google/outras contas ou perfis de trabalho. Ativar opções de programador e depuração USB e ligar a um computador com `adb`.
-2. Descarregar `wake-up-jh-v0.1.2-debug.apk` da release privada, com sessão iniciada no GitHub. Instalar (ou abrir o APK no tablet, permitindo instalação dessa origem):
+2. Descarregar `wake-up-jh-v0.1.3.apk` da release privada, com sessão iniciada no GitHub. Instalar (ou abrir o APK no tablet, permitindo instalação dessa origem):
 
    ```sh
-   adb install wake-up-jh-v0.1.2-debug.apk
+   adb install wake-up-jh-v0.1.3.apk
    adb shell dpm set-device-owner app.wakeupjh/.AdminReceiver
    ```
 
@@ -117,23 +117,42 @@ Registar modelo e versão Android privadamente; não publicar identificadores pe
 
 ## Compilar e testar
 
-JDK 17, SDK Android 37.0 (Android 17), Build Tools 37.0.0. Gradle 9.4.1 (checksum fixo), AGP 9.2.0, Kotlin integrado no AGP; versões sem intervalos dinâmicos.
+JDK 17 e Python 3, SDK Android 37.0 (Android 17), Build Tools 37.0.0. Gradle 9.4.1 (checksum fixo), AGP 9.2.0, Kotlin integrado no AGP; versões sem intervalos dinâmicos.
 
 ```sh
+python3 -m unittest discover -s scripts/tests -v
 ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
 ./gradlew :app:dependencyInventory
 ```
 
-CI executa build, testes JVM do detetor/máquina de estados e lint em cada PR/main. Não contém testes instrumentados nem simula a câmara/políticas do fabricante. O teste físico acima é distinto dos testes automáticos.
+CI executa também os testes Python de isolamento/limpeza/verificação de assinatura. CI executa build, testes JVM do detetor/máquina de estados e lint em cada PR/main. Não contém testes instrumentados nem simula a câmara/políticas do fabricante. O teste físico acima é distinto dos testes automáticos.
 
 ## Releases e assinatura
 
-A tag `v*` em `main` executa novamente build/testes/lint e publica uma **release normal marcada latest**, com APK **debug-signed** e SHA-256. A v0.1.2 não é pré-release. Não foram criados segredos nem uma chave privada de distribuição. A indicação latest não elimina a necessidade de validação no tablet nem a limitação de assinatura para uso regular.
+A tag estável `vX.Y.Z` tem de apontar para um commit em `main`. O workflow volta a executar testes/lint e compila uma **release não depurável, assinada com chave fixa**, publicada como **release normal/latest**. Não existe fallback para assinatura debug: faltarem segredos ou não corresponder o certificado faz falhar a publicação. A v0.1.3 inclui `wake-up-jh-v0.1.3.apk` e `wake-up-jh-v0.1.3.apk.sha256`.
 
-**Importante:** a chave debug do runner é efémera e muda entre execuções; um futuro APK pode não instalar por cima deste. Nesse caso é preciso remover/reinstalar (perdendo definições/identidade MQTT, e o modo dono pode obrigar a repor o tablet). Antes de distribuição regular, definir uma chave estável de release e o respetivo processo seguro, com autorização. Não usar esta assinatura para uma frota em produção.
+**Migração única das versões v0.1.0–v0.1.2:** é necessário **desinstalar a versão debug** antes de instalar v0.1.3, porque o Android recusa atualizar entre certificados diferentes. Isto apaga definições/identidade MQTT; anotar a configuração privadamente e parar a deteção primeiro. Em modo Administrador, revogar a administração antes de remover. Em modo Dono, a remoção pode exigir **reposição de fábrica** (apaga o tablet); não tentar contornar políticas. Depois instalar/provisionar de novo pelos passos acima. **As versões seguintes assinadas com esta mesma chave instalam por cima**, mantendo dados, desde que o `versionCode` aumente; por ADB usar `adb install -r wake-up-jh-vX.Y.Z.apk`.
+
+Certificado público fixo: RSA 4096, CN genérico `Wake Up JH`, validade de 40 anos a partir da geração. Impressão digital **SHA-256 do certificado** (não é o checksum do APK):
+
+```text
+C8:B2:6A:FA:E9:07:6C:99:CF:F9:05:28:F0:51:E8:8C:81:6D:7F:3E:AB:7D:71:42:2A:59:B4:8E:1E:7B:30:18
+```
+
+O valor legível por ferramentas está em [`signing/release-cert-sha256.txt`](signing/release-cert-sha256.txt). Antes de publicar, `apksigner verify --print-certs` tem de verificar a assinatura e corresponder exatamente a este certificado; `aapt` confirma que não é depurável, que o pacote é `app.wakeupjh` e que a versão corresponde à tag.
+
+Os quatro Actions secrets autorizados (`SIGNING_KEYSTORE_B64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`) só são disponibilizados ao passo de assinatura de tags no repositório original. PRs, incluindo forks, compilam debug **sem segredos**; builds locais sem variáveis de assinatura podem gerar release **não assinada**, nunca publicável por este workflow. A chave é materializada num diretório temporário privado (700/600), removido no fim inclusive se Gradle falhar. A compilação assinada usa `--offline`, sem daemon nem caches de configuração/build, e com histórico Gradle num diretório temporário privado; a preparação/testes/lint anteriores não recebem a chave. Nenhuma password é argumento da linha de comandos ou conteúdo do APK/repositório. Existe cópia de recuperação cifrada fora do repositório; proteger também o acesso ao computador e aos administradores GitHub. Nunca substituir/regenerar a chave sem um plano de migração aprovado.
+
+Verificar o checksum do ficheiro descarregado:
+
+```sh
+sha256sum -c wake-up-jh-v0.1.3.apk.sha256
+```
+
+A assinatura estável não elimina a necessidade de validação física do tablet, nem as limitações da câmara com o ecrã apagado.
 
 ## Segurança
 
 Credenciais e definições ficam em `EncryptedSharedPreferences` com chave do Android Keystore. Backup Android desligado, palavra-passe sem autofill/estado de formulário e ecrã de definições protegido contra screenshots. Sem analytics, logs de credenciais, imagens em disco, permissões de armazenamento, microfone, localização ou servidor HTTP.
 
-Componentes exportados: apenas launcher (não aplica extras) e admin protegido por `BIND_DEVICE_ADMIN`; serviço/boot privados e PendingIntents imutáveis. TLS com validação normal; modo sem TLS explicitamente avisado. Permissões GitHub mínimas, ações fixadas por SHA e sem secrets nos builds de PR. Consulte [QA/revisão e segurança v0.1.2](docs/QA-SECURITY-0.1.2.md) e [plano v0.1.2](docs/PLAN-0.1.2.md). A biblioteca `security-crypto` está descontinuada pelo AndroidX, mas é usada aqui por requisito; migrar para armazenamento Keystore direto numa versão futura.
+Componentes exportados: apenas launcher (não aplica extras) e admin protegido por `BIND_DEVICE_ADMIN`; serviço/boot privados e PendingIntents imutáveis. TLS com validação normal; modo sem TLS explicitamente avisado. Permissões GitHub mínimas, ações fixadas por SHA e sem secrets nos builds de PR. Consulte [QA/revisão e segurança v0.1.3](docs/QA-SECURITY-0.1.3.md) e [plano v0.1.3](docs/PLAN-0.1.3.md). A biblioteca `security-crypto` está descontinuada pelo AndroidX, mas é usada aqui por requisito; migrar para armazenamento Keystore direto numa versão futura.

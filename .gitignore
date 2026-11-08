@@ -6,3 +6,10 @@ local.properties
 *.keystore
 .env*
 .kotlin/
+*.p12
+*.pfx
+*.aesgcm
+signing/*.key
+signing/*.json
+__pycache__/
+*.py[cod]
