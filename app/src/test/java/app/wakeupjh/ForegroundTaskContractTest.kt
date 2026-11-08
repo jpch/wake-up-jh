@@ -28,6 +28,9 @@ class ForegroundTaskContractTest {
         val xml = File("src/main/res/xml/device_admin.xml").readText()
         assertFalse(xml.contains("force-lock")); assertTrue(xml.contains("<uses-policies />"))
         assertTrue(source("AdminReceiver").contains("LegacyAdminCleanup.run"))
+        val cleanup = source("LegacyAdminCleanup")
+        assertTrue(cleanup.substringAfter("if (done)").contains("PackageManager.COMPONENT_ENABLED_STATE_DISABLED"))
+        assertTrue(cleanup.contains("PackageManager.DONT_KILL_APP"))
     }
     @Test fun manualPermissionIntentsAreSystemOnlyAndExplicit() {
         val manual = source("ManualPermissions")

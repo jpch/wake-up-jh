@@ -30,7 +30,7 @@ Referências: [WindowManager.LayoutParams](https://developer.android.com/referen
 4. Conceder **Câmara** e **Notificações**. Usar **Bateria: configurar Sem restrições**: abre a ficha Android; escolher Bateria > Sem restrições, se disponível. Não concede isenções automaticamente.
 5. Ativar deteção, ajustar nome/tempo/sensibilidades e **Guardar e aplicar**. Voltar à aplicação que quer mostrar. Testar pelo menos 20 ciclos.
 
-**Não existe ativação de administrador/dono nesta versão.** O antigo `AdminReceiver` fica apenas como componente de compatibilidade, sem políticas `force-lock`, para remover autoridade após atualizar; uma nova ativação manual é imediatamente retirada. Não existe `lockNow`, bypass de PIN, Accessibility Service, root ou escrita de brilho global.
+**Não existe ativação de administrador/dono nesta versão.** O antigo `AdminReceiver` fica apenas como componente de compatibilidade, sem políticas `force-lock`, para remover autoridade após atualizar; é desativado no PackageManager depois de confirmada a remoção, desaparecendo das opções de administração. Antes disso, uma nova ativação manual é imediatamente retirada. Não existe `lockNow`, bypass de PIN, Accessibility Service, root ou escrita de brilho global.
 
 ## Reinício e limites Android
 

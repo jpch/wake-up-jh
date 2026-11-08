@@ -2,6 +2,7 @@ package app.wakeupjh
 
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.content.Context
 
 object LegacyAdminCleanup {
@@ -16,7 +17,15 @@ object LegacyAdminCleanup {
             override fun clearOwner() = manager.clearDeviceOwnerApp(context.packageName)
             override fun removeAdmin() = manager.removeActiveAdmin(receiver)
         }).run()
-        if (done && !settings.legacyMigrationComplete) settings.legacyMigrationComplete = true
+        if (done) {
+            if (!settings.legacyMigrationComplete) settings.legacyMigrationComplete = true
+            // Retain the component identity for in-place upgrades, but remove it from admin choices
+            // once Android confirms that it no longer holds any authority.
+            if (context.packageManager.getComponentEnabledSetting(receiver) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                context.packageManager.setComponentEnabledSetting(receiver,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+            }
+        }
         else RuntimeStatus.message = "Migração pendente: não foi possível retirar a administração antiga. Volte a abrir a app."
         return done
     }

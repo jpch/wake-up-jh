@@ -3,7 +3,7 @@
 - Ecrã preto opaco com brilho mínimo por janela, sem alterar brilho global nem bloquear o tablet.
 - Movimento ou toque retiram o preto; o primeiro gesto é consumido e não carrega na app abaixo. Nunca abre outra app.
 - Ecrã mantido ligado durante o serviço, mesmo com outra app à frente. Parar remove preto e liberta locks.
-- Sem ativação de administrador/dono; migração restaura keyguard antes de remover os papéis antigos. Receiver sem políticas apenas para atualizar de versões anteriores.
+- Sem ativação de administrador/dono; migração restaura keyguard antes de remover os papéis antigos. Receiver sem políticas apenas para atualizar de versões anteriores, desativado depois de confirmada a remoção.
 - Botões PT-PT para sobreposição e configurações de bateria; mantém sensibilidades, 30s, nome, MQTT opcional/discovery e autostart sujeito ao Android.
 - Câmara ocupada aguarda e tenta retomar automaticamente.
 
