@@ -1,8 +1,8 @@
 # Wake-up JH
 
-Protótipo Android (Kotlin), **v0.1.1**, para um tablet dedicado. A câmara frontal deteta movimento localmente e controla o ecrã sem substituir a aplicação aberta (por exemplo, Home Assistant). Repositório privado; o APK descarrega-se diretamente nas [releases](https://github.com/jpch/wake-up-jh/releases).
+Protótipo Android (Kotlin), **v0.1.2**, para um tablet dedicado. A câmara frontal deteta movimento localmente e controla o ecrã sem substituir a aplicação aberta (por exemplo, Home Assistant). Repositório privado; o APK descarrega-se diretamente nas [releases](https://github.com/jpch/wake-up-jh/releases).
 
-> **Primeiro validar no tablet.** Não foi testado num dispositivo físico. Alguns fabricantes suspendem a câmara com o ecrã realmente apagado. Ser dono do dispositivo não elimina essa limitação. A v0.1.1 é uma release normal marcada como latest, mas a compatibilidade física continua por validar; não é uma garantia de funcionamento em todos os tablets.
+> **Primeiro validar no tablet.** Não foi testado num dispositivo físico. Alguns fabricantes suspendem a câmara com o ecrã realmente apagado. Ser dono do dispositivo não elimina essa limitação. A v0.1.2 é uma release normal marcada como latest, mas a compatibilidade física continua por validar; não é uma garantia de funcionamento em todos os tablets.
 
 ## O que faz
 
@@ -10,7 +10,7 @@ Protótipo Android (Kotlin), **v0.1.1**, para um tablet dedicado. A câmara fron
 - CameraX, resolução preferida 320×240 (o hardware pode escolher outra), grelha 32×24 de luminância; análise de cerca de 1 frame/s. A câmara pode captar mais frames, mas estes são descartados sem análise.
 - Dois limiares configuráveis: **acender** (12% de células alteradas, por omissão) e **manter ligado** (3%). Um valor menor significa maior sensibilidade. Diferença mínima de luminância por célula: 20/255.
 - Acende com movimento forte; enquanto ligado, movimento menor renova o tempo. Apaga após **30 segundos** sem movimento relevante (ajustável entre 5 e 3600 segundos).
-- **Apagar o ecrã ≠ bloquear:** em modo dono e com «Desativar ecrã de bloqueio» ligada, a app desativa o keyguard enquanto funciona. Ao acordar, vê-se exatamente a aplicação que já estava em primeiro plano, sem Deslizar/PIN. A app nunca lança/reabre/traz à frente Home Assistant ou outra aplicação e não reordena tarefas.
+- **Apagar o ecrã ≠ bloquear:** em modo dono e com «Desativar ecrã de bloqueio» ligada, a app desativa o keyguard enquanto funciona. Ao acordar, vê-se exatamente a aplicação que já estava em primeiro plano, sem Deslizar/PIN. Na deteção e no despertar, a app nunca lança/reabre/traz à frente Home Assistant ou outra aplicação e não reordena tarefas. Só os botões manuais de configuração descritos abaixo abrem ecrãs oficiais Android.
 - Não modifica definições de brilho: mantém o brilho automático/nativo. Não grava imagens nem transmite imagens, áudio, vídeo ou dados de rostos. Alterações globais de luz podem contar como movimento; não existe deteção de pessoas.
 - Ícone abre definições sem PIN. Botão **Parar já** liberta a câmara e os wake locks.
 - MQTT/Home Assistant **opcional e desligado de origem**. Funciona sem HA, sem broker e sem Internet.
@@ -23,32 +23,46 @@ Não inclui browser, bloqueio de quiosque, PIN de manutenção, reconhecimento f
 **Aviso: a reposição de fábrica apaga os dados do tablet.** Faça cópias e execute estes passos manualmente apenas num tablet dedicado.
 
 1. Repor o tablet de fábrica. Concluir a configuração sem adicionar contas Google/outras contas ou perfis de trabalho. Ativar opções de programador e depuração USB e ligar a um computador com `adb`.
-2. Descarregar `wake-up-jh-v0.1.1-debug.apk` da release privada, com sessão iniciada no GitHub. Instalar (ou abrir o APK no tablet, permitindo instalação dessa origem):
+2. Descarregar `wake-up-jh-v0.1.2-debug.apk` da release privada, com sessão iniciada no GitHub. Instalar (ou abrir o APK no tablet, permitindo instalação dessa origem):
 
    ```sh
-   adb install wake-up-jh-v0.1.1-debug.apk
+   adb install wake-up-jh-v0.1.2-debug.apk
    adb shell dpm set-device-owner app.wakeupjh/.AdminReceiver
    ```
 
    O comando tem de terminar com sucesso. Se falhar, verificar contas/perfis existentes e requisitos do fabricante; poderá ser necessária nova reposição. A app **não** repõe nem assume o dispositivo automaticamente.
-3. Abrir **Wake-up JH**, conceder **Câmara** e **Notificações**. Verificar que o estado indica `Dono: true`. O dono já tem a função de administrador; não é necessário abrir definições de administrador nesse caso.
+3. Abrir **Wake-up JH**, conceder **Câmara** e **Notificações**. Verificar que o estado indica `Acesso ao dispositivo: Dono`. O dono já tem a função de administrador; não é necessário abrir definições de administrador nesse caso.
 4. Deixar **Desativar ecrã de bloqueio** ligada (por omissão no modo dono), ativar deteção, ajustar tempo/sensibilidades, dar um nome ao tablet e premir **Guardar e aplicar**. Começa desativada por segurança. Aceder às definições do tablet para permitir execução sem restrições de bateria se o fabricante o exigir.
 5. Abrir Home Assistant (ou qualquer outra app). O serviço não lança nem fecha essa app. O Home Assistant não é obrigatório.
 6. Validar o checklist abaixo antes de deixar o tablet sem supervisão. **Não configurar PIN/padrão/password.** A app não os remove: se existirem, o Android recusa a desativação e a app não chama `lockNow()` nem continua a deteção. Em modo dono, a opção gere o keyguard; no fallback sem dono, selecionar manualmente bloqueio **Nenhum** nas definições Android.
 
+### Botão de ativação e definições restritas
+
+No topo das definições, **Acesso ao dispositivo** mostra **Dono**, **Administrador** ou **Inativo**, consultado novamente ao regressar à app. O botão **Ativar administrador do dispositivo** só aparece quando Inativo. É sempre um clique explícito: abre `ACTION_ADD_DEVICE_ADMIN` com o nosso receiver e uma explicação PT-PT; aceitar/cancelar fica a cargo do Android/utilizador. Não concede Device Owner nem ativa a deteção sozinho. Depois de confirmar, permitir a câmara, ativar a deteção e usar **Guardar e aplicar**.
+
+**Continua a ser necessário mesmo sem bloquear? Sim:** para usar `DevicePolicyManager.lockNow()` como mecanismo de apagar o ecrã, o Android exige autorização de administrador ativo com a política `force-lock`. Isso não altera a intenção da app: com keyguard desativado/Android «Nenhum», a API suspende o ecrã em vez de exigir desbloqueio. Sem essa permissão, a app não tem uma API pública equivalente para apagar imediatamente o ecrã. Ser apenas administrador também não dá a capacidade de gerir keyguard reservada a Device Owner.
+
+Em Android 13+, uma instalação por APK pode ser limitada por **Definições restritas**, dependendo da versão/fabricante/origem de instalação. Perto do botão aparece a indicação:
+
+> Se o Android negar: Definições > Apps > Wake-up JH > ⋮ > Permitir definições restritas
+
+O botão **Abrir definições da app** leva diretamente à ficha Android de Wake-up JH (`ACTION_APPLICATION_DETAILS_SETTINGS`). O utilizador decide manualmente se permite essa opção e, depois, regressa à app para voltar a tocar em **Ativar administrador do dispositivo**. A opção ⋮ pode variar/não existir no fabricante; a app não contorna nem altera automaticamente estas restrições. Os atalhos resolvem apenas ecrãs de sistema, não apps de terceiros.
+
+**Exceção estritamente manual ao contrato de não abrir atividades:** estes dois botões podem abrir os ecrãs Android de configuração quando tocados. Movimento, arranque, MQTT e despertar nunca os invocam e continuam sem trazer nenhuma aplicação/tarefa para a frente.
+
 ### Alternativa: apenas administrador do dispositivo
 
-Sem repor de fábrica, ativar manualmente Wake-up JH em **Definições Android → Segurança → Apps de administração do dispositivo** (o caminho depende do fabricante). A app não abre outras atividades, nem mesmo para esta configuração. Escolher bloqueio do ecrã **Nenhum**, sem PIN/padrão/password. Permite `DevicePolicyManager.lockNow()` como suspensão num dispositivo sem tipo de bloqueio, mas não dá as isenções de dono. `requestDismissKeyguard()` é apenas fallback para uma Activity própria já visível: nunca se abre uma Activity auxiliar para isso. Se o Home Assistant/outra app estiver à frente, a app não muda de tarefa e depende da configuração Android «Nenhum». Não há garantia equivalente a Device Owner no modo administrador; validar no tablet. O arranque em segundo plano e o acesso à câmara podem ter mais restrições. Não existe root, Accessibility Service ou contorno de PIN/políticas do sistema.
+Sem repor de fábrica, abrir as definições Wake-up JH e tocar em **Ativar administrador do dispositivo**. O Android abre o pedido oficial, onde se pode aceitar ou cancelar. Ao voltar, o estado deve ser **Administrador** e o botão desaparece. Alternativa manual: **Definições Android → Segurança → Apps de administração do dispositivo** (o caminho depende do fabricante). Escolher bloqueio do ecrã **Nenhum**, sem PIN/padrão/password. Permite `DevicePolicyManager.lockNow()` como suspensão num dispositivo sem tipo de bloqueio, mas não dá as isenções de dono. `requestDismissKeyguard()` é apenas fallback para uma Activity própria já visível: nunca se abre uma Activity auxiliar para isso. Se o Home Assistant/outra app estiver à frente, a app não muda de tarefa e depende da configuração Android «Nenhum». Não há garantia equivalente a Device Owner no modo administrador; validar no tablet. O arranque em segundo plano e o acesso à câmara podem ter mais restrições. Não existe root, Accessibility Service ou contorno de PIN/políticas do sistema.
 
 Para remover: parar a deteção; em modo administrador, desativar a app nas definições de administradores do Android e desinstalar. Em modo dono pode ser necessária reposição de fábrica. Não há gestão remota nem função de limpeza do dispositivo nesta app.
 
 ## Apagar o ecrã sem keyguard
 
-**Desativar ecrã de bloqueio** vem ligada por omissão quando Wake-up JH é dona do dispositivo. Ao ativar/arrancar, a app chama `DevicePolicyManager.setKeyguardDisabled(admin, true)` e confirma o resultado. Antes de apagar verifica novamente que não há credenciais seguras e que a política é válida. Só depois chama `lockNow()`; apesar do nome da API, sem tipo de bloqueio esta apenas suspende o dispositivo/apaga o ecrã, não o bloqueia. No despertar, reaplica/verifica a política; não envia intents de abertura de aplicações, não usa `startActivity`, não muda a tarefa e não apresenta uma Activity de wake.
+**Desativar ecrã de bloqueio** vem ligada por omissão quando Wake-up JH é dona do dispositivo. Ao ativar/arrancar, a app chama `DevicePolicyManager.setKeyguardDisabled(admin, true)` e confirma o resultado. Antes de apagar verifica novamente que não há credenciais seguras e que a política é válida. Só depois chama `lockNow()`; apesar do nome da API, sem tipo de bloqueio esta apenas suspende o dispositivo/apaga o ecrã, não o bloqueia. No despertar, reaplica/verifica a política; não envia intents de abertura de aplicações, não usa `startActivity` no despertar, não muda a tarefa e não apresenta uma Activity de wake.
 
 Ao **Parar já**, desativar deteção ou desligar a opção e guardar, chama `setKeyguardDisabled(admin, false)` se a app tinha aplicado a alteração. Não cria PIN/password nem restaura credenciais removidas — a app nunca as removeu. Desativar esta opção deixa o keyguard a cargo do Android; para manter o contrato sem bloqueio fora do modo gerido, configurar manualmente «Nenhum».
 
-Se existir PIN/padrão/password, ou se o Android recusar a política, a app para a função e mostra aviso em vez de chamar `lockNow()`. Não força desbloqueio seguro, não faz reset de credenciais e não altera a barra de estado. O fallback `requestDismissKeyguard()` só trata keyguard não seguro numa Activity própria que já esteja visível; nunca abre outra Activity nem força qualquer app para a frente. Tocar na notificação/ícone abre definições apenas por ação explícita do utilizador.
+Se existir PIN/padrão/password, ou se o Android recusar a política, a app para a função e mostra aviso em vez de chamar `lockNow()`. Não força desbloqueio seguro, não faz reset de credenciais e não altera a barra de estado. O fallback `requestDismissKeyguard()` só trata keyguard não seguro numa Activity própria que já esteja visível; nunca abre outra Activity nem força qualquer app para a frente. Tocar na notificação/ícone abre definições apenas por ação explícita do utilizador; os botões manuais de ativação/ficha da app são as únicas aberturas de ecrãs Android de configuração.
 
 A política Device Owner é persistente no Android. Se o processo for morto/*force-stopped* sem `onDestroy`, a reposição imediata não é garantida; o registo cifrado permite voltar a abrir a app e usar **Parar já** para a repor. Num arranque/abertura com deteção desligada, tenta também repor uma alteração pendente. Se a autoridade de dono for revogada e a reposição falhar, mantém o registo e avisa, sem fingir sucesso. Usar num tablet dedicado com acesso físico controlado: não ter keyguard reduz a proteção física por decisão do utilizador.
 
@@ -78,6 +92,9 @@ Desligar TLS é uma opção explícita para LAN de confiança (habitualmente por
 
 Registar modelo e versão Android privadamente; não publicar identificadores pessoais.
 
+- [ ] Sem administrador: estado Inativo e botão destacado; cancelar ativação mantém Inativo. Aceitar muda para Administrador, oculta botão e mostra aviso Nenhum. Revogar no Android e regressar volta a Inativo.
+- [ ] Device Owner: estado Dono, sem botão de ativação.
+- [ ] Android 13+ com APK: se houver Definições restritas, testar Abrir definições da app → ⋮ → Permitir definições restritas manualmente; regressar e ativar administrador. Não deve abrir nenhum desses ecrãs sem clique.
 - [ ] Com HA/MQTT desligado, iniciar, voltar à app de painel e verificar notificação/indicador de câmara.
 - [ ] Sem movimento: o ecrã apaga ao fim de 30s; sem flash de outra atividade nem alteração de brilho.
 - [ ] No modo dono, com a opção ligada, partir de bloqueio Android Deslizar (sem PIN): ativar, apagar e acordar; não deve aparecer Deslizar/keyguard.
@@ -111,7 +128,7 @@ CI executa build, testes JVM do detetor/máquina de estados e lint em cada PR/ma
 
 ## Releases e assinatura
 
-A tag `v*` em `main` executa novamente build/testes/lint e publica uma **release normal marcada latest**, com APK **debug-signed** e SHA-256. A v0.1.1 não é pré-release. Não foram criados segredos nem uma chave privada de distribuição. A indicação latest não elimina a necessidade de validação no tablet nem a limitação de assinatura para uso regular.
+A tag `v*` em `main` executa novamente build/testes/lint e publica uma **release normal marcada latest**, com APK **debug-signed** e SHA-256. A v0.1.2 não é pré-release. Não foram criados segredos nem uma chave privada de distribuição. A indicação latest não elimina a necessidade de validação no tablet nem a limitação de assinatura para uso regular.
 
 **Importante:** a chave debug do runner é efémera e muda entre execuções; um futuro APK pode não instalar por cima deste. Nesse caso é preciso remover/reinstalar (perdendo definições/identidade MQTT, e o modo dono pode obrigar a repor o tablet). Antes de distribuição regular, definir uma chave estável de release e o respetivo processo seguro, com autorização. Não usar esta assinatura para uma frota em produção.
 
@@ -119,4 +136,4 @@ A tag `v*` em `main` executa novamente build/testes/lint e publica uma **release
 
 Credenciais e definições ficam em `EncryptedSharedPreferences` com chave do Android Keystore. Backup Android desligado, palavra-passe sem autofill/estado de formulário e ecrã de definições protegido contra screenshots. Sem analytics, logs de credenciais, imagens em disco, permissões de armazenamento, microfone, localização ou servidor HTTP.
 
-Componentes exportados: apenas launcher (não aplica extras) e admin protegido por `BIND_DEVICE_ADMIN`; serviço/boot privados e PendingIntents imutáveis. TLS com validação normal; modo sem TLS explicitamente avisado. Permissões GitHub mínimas, ações fixadas por SHA e sem secrets nos builds de PR. Consulte [revisão de segurança v0.1.1](docs/SECURITY-0.1.1.md), [plano v0.1.1](docs/PLAN-0.1.1.md) e [QA v0.1.1](docs/QA-0.1.1.md). A biblioteca `security-crypto` está descontinuada pelo AndroidX, mas é usada aqui por requisito; migrar para armazenamento Keystore direto numa versão futura.
+Componentes exportados: apenas launcher (não aplica extras) e admin protegido por `BIND_DEVICE_ADMIN`; serviço/boot privados e PendingIntents imutáveis. TLS com validação normal; modo sem TLS explicitamente avisado. Permissões GitHub mínimas, ações fixadas por SHA e sem secrets nos builds de PR. Consulte [QA/revisão e segurança v0.1.2](docs/QA-SECURITY-0.1.2.md) e [plano v0.1.2](docs/PLAN-0.1.2.md). A biblioteca `security-crypto` está descontinuada pelo AndroidX, mas é usada aqui por requisito; migrar para armazenamento Keystore direto numa versão futura.

@@ -32,11 +32,16 @@ class SettingsActivity : Activity() {
     private lateinit var password: EditText
     private lateinit var tls: Switch
     private lateinit var status: TextView
+    private lateinit var adminStatus: TextView
+    private lateinit var adminButton: Button
+    private lateinit var adminHint: TextView
+    private lateinit var restrictedSettingsHint: TextView
+    private lateinit var appDetailsButton: Button
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
-            val dpm = getSystemService(DevicePolicyManager::class.java)
-            status.text = "${if (RuntimeStatus.running) "Em execução" else "Parado"} · Dono: ${dpm.isDeviceOwnerApp(packageName)}\n" +
+            refreshAdminStatus()
+            status.text = "${if (RuntimeStatus.running) "Em execução" else "Parado"}\n" +
                 "${RuntimeStatus.message}\nFrames: ${RuntimeStatus.frames} · Movimento: ${"%.1f".format(RuntimeStatus.score * 100)}%"
             handler.postDelayed(this, 1000)
         }
@@ -47,8 +52,14 @@ class SettingsActivity : Activity() {
         settings = AppSettings(this)
         contentLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 32) }
         setContentView(ScrollView(this).apply { addView(contentLayout) })
-        text("Wake-up JH · 0.1.1", 24f)
+        text("Wake-up JH · 0.1.2", 24f)
         text("Análise local da câmara frontal, sem gravar imagens. Não altera o brilho. Para usar, permita câmara e notificações e ative o administrador do dispositivo.")
+        adminStatus = text("", 20f)
+        adminButton = button("Ativar administrador do dispositivo") { DeviceAdminActivation.open(this) }
+        restrictedSettingsHint = text("Se o Android negar: Definições > Apps > Wake-up JH > ⋮ > Permitir definições restritas. Esta opção depende da versão/fabricante e só o utilizador a pode autorizar.")
+        appDetailsButton = button("Abrir definições da app") { DeviceAdminActivation.openAppDetails(this) }
+        text("O Android exige autorização de administrador para a API que apaga o ecrã, mesmo sem o bloquear. Este botão abre o pedido oficial: pode aceitar ou cancelar. Não transforma a app em dona do dispositivo.")
+        adminHint = text("Modo Administrador: nas definições Android, escolha bloqueio do ecrã Nenhum para acordar diretamente na app que já estava à frente.")
         status = text("")
         enabled = toggle("Ativar deteção", settings.enabled)
         disableKeyguard = toggle("Desativar ecrã de bloqueio", settings.disableKeyguard)
@@ -70,7 +81,6 @@ class SettingsActivity : Activity() {
         tls = toggle("TLS: validar certificado e nome do servidor", settings.tls)
         text("Sem TLS, credenciais e comandos circulam sem cifra. Use apenas numa LAN de confiança e dê a cada tablet um utilizador/ACL próprios. Porta habitual: 8883 com TLS; 1883 sem TLS.")
         button("Permitir câmara e notificações") { requestRuntimePermissions() }
-        text("Sem modo dono, ative manualmente Wake-up JH nas definições Android → Segurança → Apps de administração do dispositivo. A app não abre outras atividades nem traz aplicações para a frente.")
         button("Guardar e aplicar") { save() }
         button("Parar já") {
             settings.enabled = false; enabled.isChecked = false
@@ -90,7 +100,18 @@ class SettingsActivity : Activity() {
         }
     }
     private fun toggle(label: String, value: Boolean): Switch = Switch(this).apply { text = label; isChecked = value; setPadding(0, 16, 0, 16); contentLayout.addView(this) }
-    private fun button(label: String, action: () -> Unit) { contentLayout.addView(Button(this).apply { text = label; setOnClickListener { action() } }) }
+    private fun button(label: String, action: () -> Unit): Button = Button(this).apply { text = label; setOnClickListener { action() }; contentLayout.addView(this) }
+    private fun refreshAdminStatus() {
+        val dpm = getSystemService(DevicePolicyManager::class.java)
+        val access = AdminAccess.from(dpm.isDeviceOwnerApp(packageName), dpm.isAdminActive(ComponentName(this, AdminReceiver::class.java)))
+        adminStatus.text = getString(R.string.admin_access_status, access.label)
+        adminButton.isEnabled = access.canActivate
+        adminButton.visibility = if (access.canActivate) View.VISIBLE else View.GONE
+        adminHint.visibility = if (access.needsNoLockHint) View.VISIBLE else View.GONE
+        val restrictedVisibility = if (access.canActivate && Build.VERSION.SDK_INT >= 33) View.VISIBLE else View.GONE
+        restrictedSettingsHint.visibility = restrictedVisibility
+        appDetailsButton.visibility = restrictedVisibility
+    }
     private fun requestRuntimePermissions() {
         val permissions = mutableListOf(Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -141,6 +162,7 @@ class SettingsActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
+        refreshAdminStatus()
         if (!settings.enabled && !DeviceKeyguard(this, settings).restore()) Toast.makeText(this, "Reposição do keyguard pendente. Verifique o modo dono.", Toast.LENGTH_LONG).show()
         KeyguardDismissFallback.attach(this)
         if (settings.enabled) DeviceKeyguard(this, settings).dismissIfNeeded()
