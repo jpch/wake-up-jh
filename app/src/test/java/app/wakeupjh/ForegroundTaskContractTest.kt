@@ -20,9 +20,17 @@ class ForegroundTaskContractTest {
         assertEquals(".SettingsActivity", activities.item(0).attributes.getNamedItem("android:name").nodeValue)
     }
     @Test fun noLockOrCredentialBypassApis() {
-        for (call in listOf("lockNow", "setStatusBarDisabled", "resetPassword", "setPassword", "requestDismissKeyguard", "ACQUIRE_CAUSES_WAKEUP", "ACTION_ADD_DEVICE_ADMIN", "Settings.System.put", "WRITE_SETTINGS")) assertFalse(call, sources.contains(call))
+        for (call in listOf("lockNow", "setStatusBarDisabled", "resetPassword", "setPassword", "requestDismissKeyguard", "ACTION_ADD_DEVICE_ADMIN")) assertFalse(call, sources.contains(call))
         assertEquals(1, Regex("setKeyguardDisabled").findAll(sources).count())
         assertTrue(source("LegacyAdminCleanup").contains("setKeyguardDisabled(receiver, false)"))
+        // v0.1.5 screen-off option, only when the keyguard is not secure and not locked. Still no admin or dismiss.
+        assertTrue(source("MotionService").contains("PowerManager.ACQUIRE_CAUSES_WAKEUP"))
+        assertEquals(1, Regex("ACQUIRE_CAUSES_WAKEUP").findAll(sources).count())
+        assertTrue(source("ScreenOffTimeout").contains("Settings.System.putInt"))
+        assertFalse("putInt outside ScreenOffTimeout", source("MotionService").contains("Settings.System.put"))
+        assertTrue(source("MotionService").contains("if (keyguard.isKeyguardLocked || (!settings.idleScreenOff && !power.isInteractive)) return@post"))
+        assertTrue(source("MotionService").contains("private fun mayTurnDisplayOff() = !keyguard.isKeyguardSecure && !keyguard.isKeyguardLocked"))
+        assertTrue(source("SettingsActivity").contains("if (keyguard.isKeyguardSecure)"))
     }
     @Test fun legacyReceiverHasNoForceLockPolicy() {
         val xml = File("src/main/res/xml/device_admin.xml").readText()
@@ -34,7 +42,7 @@ class ForegroundTaskContractTest {
     }
     @Test fun manualPermissionIntentsAreSystemOnlyAndExplicit() {
         val manual = source("ManualPermissions")
-        for (required in listOf("ACTION_MANAGE_OVERLAY_PERMISSION", "ACTION_APPLICATION_DETAILS_SETTINGS", "MATCH_SYSTEM_ONLY", "ApplicationInfo.FLAG_SYSTEM", "intent.component = ComponentName(info.packageName, info.name)", "Uri.fromParts(\"package\", activity.packageName, null)")) assertTrue(required, manual.contains(required))
+        for (required in listOf("ACTION_MANAGE_OVERLAY_PERMISSION", "ACTION_APPLICATION_DETAILS_SETTINGS", "ACTION_MANAGE_WRITE_SETTINGS", "MATCH_SYSTEM_ONLY", "ApplicationInfo.FLAG_SYSTEM", "intent.component = ComponentName(info.packageName, info.name)", "Uri.fromParts(\"package\", activity.packageName, null)")) assertTrue(required, manual.contains(required))
         assertEquals(1, Regex("startActivity\\(").findAll(manual).count())
         assertTrue(manual.contains("ActivityNotFoundException")); assertTrue(manual.contains("SecurityException"))
     }
@@ -60,12 +68,16 @@ class ForegroundTaskContractTest {
         assertTrue(service.contains("keepOn.start(")); assertTrue(service.contains("keepOn.tick(now)")); assertTrue(service.contains("keepOn.stop()"))
         assertFalse(service.contains("syncInteractive"))
         assertFalse(service.substringAfter("private fun action(").substringBefore("private fun publishState").contains("Lock"))
+        assertTrue(service.contains("keepOn.holdDisplay"))
+        assertTrue(service.contains("applyDisplayLock()"))
     }
     @Test fun revokedOverlayPermissionStopsServiceAndSecureLockIsRespected() {
         val service = source("MotionService")
-        assertTrue(service.contains("if (!Settings.canDrawOverlays(this@MotionService))"))
+        assertTrue(service.contains("if (!idleReady())"))
+        assertTrue(service.contains("if (settings.idleScreenOff) Settings.System.canWrite(this) else Settings.canDrawOverlays(this)"))
         assertTrue(service.contains("keyguard.isKeyguardLocked"))
         assertTrue(service.contains("overlay.close()"))
+        assertTrue(service.contains("screenOffTimeout.restoreIfNeeded()"))
     }
     @Test fun cameraRetryAndStaleFrameResetArePresent() {
         val service = source("MotionService")

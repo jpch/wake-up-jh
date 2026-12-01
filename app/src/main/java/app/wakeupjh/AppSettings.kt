@@ -49,6 +49,16 @@ class AppSettings(context: Context) {
     var tls: Boolean
         get() = preferences.getBoolean("tls", true)
         set(value) { preferences.edit().putBoolean("tls", value).apply() }
+    var idleScreenOff: Boolean
+        get() = preferences.getBoolean("idle_screen_off", false)
+        set(value) { preferences.edit().putBoolean("idle_screen_off", value).apply() }
+    var savedSystemScreenOffTimeout: Int?
+        get() = if (preferences.contains("sys_screen_off_timeout")) preferences.getInt("sys_screen_off_timeout", 0) else null
+        set(value) {
+            val editor = preferences.edit()
+            if (value == null) editor.remove("sys_screen_off_timeout") else editor.putInt("sys_screen_off_timeout", value)
+            editor.apply()
+        }
     val deviceId: String
         get() {
             val existing = preferences.getString("id", null)

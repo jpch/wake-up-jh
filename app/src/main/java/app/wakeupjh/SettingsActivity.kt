@@ -2,6 +2,7 @@ package app.wakeupjh
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
@@ -31,6 +32,11 @@ class SettingsActivity : Activity() {
     private lateinit var tls: Switch
     private lateinit var status: TextView
     private lateinit var overlayStatus: TextView
+    private lateinit var writeStatus: TextView
+    private lateinit var permissionsLayout: LinearLayout
+    private lateinit var blackMode: RadioButton
+    private lateinit var offMode: RadioButton
+    private lateinit var keyguard: KeyguardManager
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
@@ -44,18 +50,37 @@ class SettingsActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         settings = AppSettings(this)
+        keyguard = getSystemService(KeyguardManager::class.java)
         contentLayout = LinearLayout(this).apply { filterTouchesWhenObscured = true; orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 32) }
         setContentView(ScrollView(this).apply { addView(contentLayout) })
         LegacyAdminCleanup.run(this, settings)
-        text("Wake-up JH · 0.1.4", 24f)
-        text("Análise local da câmara frontal, sem gravar imagens. O ecrã permanece ligado; uma camada preta com brilho mínimo simula o repouso, sem bloquear nem abrir outra app.")
-        overlayStatus = text("", 20f)
-        button("Permitir Mostrar sobre outras apps") { ManualPermissions.overlay(this) }
-        if (Build.VERSION.SDK_INT >= 33) text("Se o Android negar: Definições > Apps > Wake-up JH > ⋮ > Permitir definições restritas (se disponível). Só o utilizador pode autorizar.")
-        button("Abrir definições da app") { ManualPermissions.details(this) }
-        button("Bateria: configurar Sem restrições") { ManualPermissions.battery(this) }
-        text("Na ficha Android, abra Bateria e escolha Sem restrições, se disponível. O caminho varia com o fabricante. Manter ecrã e câmara ligados consome energia.")
-        text("O preto ocupa toda a área permitida, incluindo recortes. O Android pode manter barras, gestos e indicadores de privacidade por cima; a app não contorna estas proteções.")
+        text("Motion Wake · 0.1.5", 24f)
+        text("Análise local da câmara frontal, sem gravar imagens. Sem movimento, o ecrã pode ficar preto (como até agora) ou mesmo desligado. Não bloqueia nem abre outra app.")
+        text("Permissões", 18f)
+        permissionsLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, 8)
+        }
+        contentLayout.addView(permissionsLayout)
+        overlayStatus = permissionStatus()
+        permissionButton("Permitir Mostrar sobre outras apps") { ManualPermissions.overlay(this) }
+        permissionButton("Abrir definições da app") { ManualPermissions.details(this) }
+        permissionButton("Bateria: configurar Sem restrições") { ManualPermissions.battery(this) }
+        permissionButton("Permitir câmara e notificações") { requestRuntimePermissions() }
+        writeStatus = permissionStatus()
+        permissionButton("Permitir modificar definições do sistema") { ManualPermissions.writeSettings(this) }
+        if (Build.VERSION.SDK_INT >= 33) text("Se o Android negar: Definições > Apps > Motion Wake > ⋮ > Permitir definições restritas (se disponível). Só o utilizador pode autorizar.", 14f)
+        text("Na ficha Android, abra Bateria e escolha Sem restrições, se disponível. O caminho varia com o fabricante. Câmara e ecrã ligados consomem energia.", 14f)
+        text("Repouso sem movimento", 18f)
+        val modes = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL; setPadding(0, 4, 0, 4) }
+        blackMode = RadioButton(this).apply { text = "Ecrã preto (como agora)"; id = View.generateViewId() }
+        offMode = RadioButton(this).apply { text = "Ecrã desligado"; id = View.generateViewId() }
+        modes.addView(blackMode)
+        modes.addView(offMode)
+        modes.check(if (settings.idleScreenOff) offMode.id else blackMode.id)
+        contentLayout.addView(modes)
+        text("O ecrã preto mantém o ecrã ligado, com uma camada preta e brilho mínimo. O ecrã desligado apaga mesmo o ecrã, encurtando o tempo até apagar nas definições do sistema e restaurando-o ao acordar. Serve para tablets sem bloqueio de ecrã. Não usa administrador do dispositivo.", 14f)
+        text("Com o ecrã preto, o Android pode manter barras, gestos e indicadores de privacidade por cima; a app não contorna estas proteções.", 14f)
         status = text("")
         enabled = toggle("Ativar deteção", settings.enabled)
         timeout = field("Segundos sem movimento (5–3600)", settings.idleSeconds.toString(), true)
@@ -74,7 +99,6 @@ class SettingsActivity : Activity() {
         }
         tls = toggle("TLS: validar certificado e nome do servidor", settings.tls)
         text("Sem TLS, credenciais e comandos circulam sem cifra. Use apenas numa LAN de confiança e dê a cada tablet um utilizador/ACL próprios. Porta habitual: 8883 com TLS; 1883 sem TLS.")
-        button("Permitir câmara e notificações") { requestRuntimePermissions() }
         button("Guardar e aplicar") { save() }
         button("Parar já") {
             settings.enabled = false; enabled.isChecked = false
@@ -83,6 +107,22 @@ class SettingsActivity : Activity() {
         text("Depois de iniciar, volte à app que pretende mostrar. As definições não abrem essa app automaticamente. Num Android recente, poderá ter de iniciar manualmente após reiniciar o tablet.")
     }
     private fun text(value: String, size: Float = 16f): TextView = TextView(this).apply { text = value; textSize = size; setPadding(0, 12, 0, 12); contentLayout.addView(this) }
+    private fun permissionStatus(): TextView = TextView(this).apply {
+        textSize = 15f
+        setPadding(0, 6, 0, 2)
+        permissionsLayout.addView(this)
+    }
+    private fun permissionButton(label: String, action: () -> Unit): Button = Button(this).apply {
+        text = label
+        setOnClickListener { action() }
+        setPadding(16, 8, 16, 8)
+        minimumHeight = 0
+        val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        params.topMargin = 2
+        params.bottomMargin = 2
+        layoutParams = params
+        permissionsLayout.addView(this)
+    }
     private fun field(label: String, value: String, number: Boolean = false): EditText {
         text(label)
         return EditText(this).apply {
@@ -96,6 +136,7 @@ class SettingsActivity : Activity() {
     private fun button(label: String, action: () -> Unit): Button = Button(this).apply { text = label; setOnClickListener { action() }; contentLayout.addView(this) }
     private fun refreshPermissionStatus() {
         overlayStatus.text = if (Settings.canDrawOverlays(this)) "Mostrar sobre outras apps: permitido" else "Mostrar sobre outras apps: por autorizar"
+        writeStatus.text = if (Settings.System.canWrite(this)) "Modificar definições do sistema: permitido" else "Modificar definições do sistema: por autorizar"
     }
     private fun requestRuntimePermissions() {
         val permissions = mutableListOf(Manifest.permission.CAMERA)
@@ -117,13 +158,19 @@ class SettingsActivity : Activity() {
         if (enabled.isChecked && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestRuntimePermissions(); error("Conceda a câmara e volte a guardar."); return }
         if (mqtt.isChecked && Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) { requestRuntimePermissions(); error("Permita acesso à rede local para MQTT e volte a guardar."); return }
         if (!LegacyAdminCleanup.run(this, settings)) { error("Migração da administração pendente; volte a abrir a app."); return }
-        if (enabled.isChecked && !Settings.canDrawOverlays(this)) { error("Permita primeiro Mostrar sobre outras apps."); return }
+        val screenOff = offMode.isChecked
+        if (enabled.isChecked && screenOff) {
+            if (keyguard.isKeyguardSecure) { error("O ecrã desligado só funciona com o bloqueio de ecrã em Nenhum."); return }
+            if (!Settings.System.canWrite(this)) { error("Permita primeiro modificar definições do sistema."); return }
+        }
+        if (enabled.isChecked && !screenOff && !Settings.canDrawOverlays(this)) { error("Permita primeiro Mostrar sobre outras apps."); return }
         // Stop fully before allowing a new configuration; a restart is queued after onDestroy.
         stopService(Intent(this, MotionService::class.java))
         settings.idleSeconds = idle; settings.wakePercent = w; settings.keepPercent = k
         settings.deviceName = name; settings.mqttEnabled = mqtt.isChecked
         settings.host = hostname; settings.port = p; settings.user = user.text.toString()
         settings.password = password.text.toString(); settings.tls = tls.isChecked
+        settings.idleScreenOff = screenOff
         settings.enabled = enabled.isChecked
         if (settings.enabled) {
             handler.post { try { ContextCompat.startForegroundService(this, Intent(this, MotionService::class.java)) }

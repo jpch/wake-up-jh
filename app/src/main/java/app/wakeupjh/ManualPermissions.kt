@@ -16,6 +16,7 @@ object ManualPermissions {
     // App details is intentionally used: exemption dialogs do not cover every manufacturer's battery controls.
     fun battery(activity: Activity) = open(activity, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
     fun details(activity: Activity) = open(activity, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+    fun writeSettings(activity: Activity) = open(activity, Settings.ACTION_MANAGE_WRITE_SETTINGS)
     private fun open(activity: Activity, action: String) {
         val intent = Intent(action, Uri.fromParts("package", activity.packageName, null))
         val info = activity.packageManager.resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY)?.activityInfo
@@ -28,6 +29,6 @@ object ManualPermissions {
         catch (_: SecurityException) { unavailable(activity) }
     }
     private fun unavailable(activity: Activity) {
-        Toast.makeText(activity, "Abra Definições Android > Apps > Wake-up JH e escolha a permissão pretendida.", Toast.LENGTH_LONG).show()
+        Toast.makeText(activity, "Abra Definições Android > Apps > Motion Wake e escolha a permissão pretendida.", Toast.LENGTH_LONG).show()
     }
 }
