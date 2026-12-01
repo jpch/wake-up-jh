@@ -1,14 +1,9 @@
-# Wake-up JH v0.1.4
+# Motion Wake v0.1.5
 
-- Ecrã preto opaco com brilho mínimo por janela, sem alterar brilho global nem bloquear o tablet.
-- Movimento ou toque retiram o preto; o primeiro gesto é consumido e não carrega na app abaixo. Nunca abre outra app.
-- Ecrã mantido ligado durante o serviço, mesmo com outra app à frente. Parar remove preto e liberta locks.
-- Sem ativação de administrador/dono; migração restaura keyguard antes de remover os papéis antigos. Receiver sem políticas apenas para atualizar de versões anteriores, desativado depois de confirmada a remoção.
-- Botões PT-PT para sobreposição e configurações de bateria; mantém sensibilidades, 30s, nome, MQTT opcional/discovery e autostart sujeito ao Android.
-- Câmara ocupada aguarda e tenta retomar automaticamente.
+- Permission buttons are grouped at the top of settings, close together: overlay, app settings, battery, camera and notifications, and modify system settings.
+- New idle option, default still **Black screen**:
+  - **Black screen**: current opaque overlay with minimum window brightness; display stays on.
+  - **Screen off**: actually turns the display off. For tablets with screen lock set to None. Shortens the system screen-off timeout to 1 second while idle, restores it on wake, and does not use device admin. Requires Modify system settings. Refuses to enable if a secure lock is set. Does not bypass PIN/power-button locks.
+- versionCode 6. Same application id and signing certificate as v0.1.4, so Obtainium/side-load can update in place once this tag is published.
 
-**Atualizar:** parar deteção na v0.1.3, instalar por cima (mesma chave fixa), abrir a app para migrar, permitir Mostrar sobre outras apps e câmara, escolher bateria Sem restrições e guardar/iniciar. Não desinstalar nem repor de fábrica.
-
-**Limites:** sem testes físicos/instrumentados nesta versão. As barras/gestos/indicadores de privacidade e janelas protegidas podem continuar por cima: uma sobreposição normal não os pode tapar universalmente. Brilho mínimo, competição de câmara e lock de ecrã legado exigem teste no tablet. Não é suspensão real nem garantia de poupança de bateria; botão de energia/PIN/políticas de sistema continuam a funcionar. Ver README e checklist.
-
-APK release não depurável, assinado com a chave fixa da v0.1.3; ficheiro .sha256 incluído. Testes de lógica/contrato e CI não substituem ensaio físico.
+**Limits:** not physically tested. Some tablets may ignore a 1 second timeout or pause the camera while the panel is off. Black-screen overlay still cannot cover system bars.

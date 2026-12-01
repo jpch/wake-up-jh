@@ -1,17 +1,18 @@
 # Motion Wake
 
-**v0.1.4** — controlo visual do ecrã por movimento, sem substituir a aplicação aberta. APK nas [releases](https://github.com/jpch/wake-up-jh/releases).
+**v0.1.5** — controlo visual do ecrã por movimento, sem substituir a aplicação aberta. Sem movimento, o ecrã pode ficar preto (predefinição) ou mesmo desligado. APK nas [releases](https://github.com/jpch/wake-up-jh/releases).
 
 > **Protótipo: validar no tablet.** Não foram executados testes físicos nem instrumentados nesta versão. Ecrã preto não é suspensão real: ecrã, CPU e câmara continuam ligados, com consumo e calor. Mesmo em AMOLED, não significa que o dispositivo esteja inteiramente desligado.
 
 ## Funcionamento
 
 - Serviço em primeiro plano com notificação persistente e indicador de câmara Android. Análise local CameraX, resolução preferida 320×240, grelha de luminância 32×24, cerca de 1 análise/s. Não grava nem transmite imagens, áudio ou rostos.
-- Após **30 segundos** sem movimento (5–3600 configuráveis), coloca uma janela **preta opaca** sobre a aplicação aberta. O brilho dessa janela fica no mínimo (`screenBrightness=0`), **sem escrever nas definições globais**. Ao retirar a janela, regressa o brilho nativo/automático ou a preferência da aplicação à frente.
+- Opção **Repouso sem movimento**: **Ecrã preto** (predefinição) ou **Ecrã desligado**. O ecrã desligado é para tablets com bloqueio em Nenhum: encurta o tempo até o ecrã apagar nas definições do sistema para 1 s enquanto está em repouso, liberta o lock de ecrã, mantém CPU e câmara, e restaura o tempo original ao acordar. Exige **Modificar definições do sistema**. Não usa administrador, `lockNow` nem acessibilidade. Se o bloqueio for seguro, a app recusa ativar este modo e não o contorna.
+- Após **30 segundos** sem movimento (5–3600 configuráveis), no modo preto coloca uma janela **preta opaca** sobre a aplicação aberta. O brilho dessa janela fica no mínimo (`screenBrightness=0`), **sem escrever nas definições globais**. Ao retirar a janela, regressa o brilho nativo/automático ou a preferência da aplicação à frente.
 - Movimento forte (12% por omissão) retira o preto; movimento mais fraco (3%) renova o prazo enquanto visível. Menor percentagem = maior sensibilidade. Mudanças globais de luz também contam; não reconhece pessoas.
 - **Um toque só acorda:** o fluxo de toque é consumido até levantar o dedo, sem clicar na app por baixo. Movimento/MQTT durante esse toque adiam a remoção até ao fim do gesto.
 - Nunca abre, relança ou traz outra aplicação/tarefa para a frente. A app que estava aberta permanece lá. Só os botões manuais de permissões e o toque na notificação abrem ecrãs.
-- Enquanto o serviço corre, um wake lock de ecrã mantém-no ligado **independentemente da app à frente, do movimento ou do estado preto**. Um lock parcial mantém CPU/câmara; ambos são limitados a 10 minutos e renovados a cada 5 minutos. `Parar já`, desativar ou terminar o processo liberta-os e remove a janela: o Android regressa ao comportamento normal.
+- No modo preto, enquanto o serviço corre, um wake lock de ecrã mantém-no ligado **independentemente da app à frente, do movimento ou do estado preto**. No modo ecrã desligado, esse lock só é mantido enquanto o ecrã deve estar aceso. Um lock parcial mantém CPU/câmara; ambos são limitados a 10 minutos e renovados a cada 5 minutos. `Parar já`, desativar ou terminar o processo liberta-os e remove a janela: o Android regressa ao comportamento normal.
 - A app **não bloqueia nem desbloqueia**. Pode manter o seu PIN. Botão físico de energia, políticas de segurança, força de paragem, restrições de bateria ou falha/morte do serviço continuam a poder apagar/bloquear o tablet. Nenhuma garantia contorna o Android.
 - Se outra app usar a câmara, a deteção aguarda a disponibilidade e tenta retomar automaticamente (CameraX; falhas de associação têm nova tentativa). Durante a pausa conhecida, retira o preto e mantém o ecrã ligado. Não monopoliza nem força prioridade sobre uma videochamada. Compatibilidade a validar no tablet.
 - Nome por tablet, identidade UUID estável, MQTT opcional e desligado de origem. Funciona sem HA/broker/Internet.
@@ -24,11 +25,12 @@ Referências: [WindowManager.LayoutParams](https://developer.android.com/referen
 
 ## Instalar / atualizar
 
-1. Na v0.1.3, parar a deteção. Instalar **por cima**, sem desinstalar nem apagar dados: `adb install -r wake-up-jh-v0.1.4.apk`, ou abrir o APK no tablet. A chave fixa e o pacote mantêm-se; `versionCode=5`.
+1. Parar a deteção. Instalar **por cima**, sem desinstalar nem apagar dados: `adb install -r wake-up-jh-v0.1.5.apk`, ou abrir o APK no tablet / atualizar pelo Obtainium quando a release v0.1.5 existir. A chave fixa e o pacote mantêm-se; `versionCode=6`.
 2. Abrir Motion Wake. A migração restaura primeiro o keyguard se a app era dona; só depois retira o papel de dona e o administrador antigo. Se a remoção for assíncrona/falhar, fica pendente e repete ao abrir; não inicia a deteção até confirmar. Não configura PIN nem apaga dados.
 3. Premir **Permitir Mostrar sobre outras apps** e autorizar no Android. O estado atualiza ao regressar. Android 13+: se existir bloqueio por definições restritas, ir a Apps > Motion Wake > ⋮ > Permitir definições restritas; o atalho **Abrir definições da app** ajuda, mas a opção varia.
 4. Conceder **Câmara** e **Notificações**. Usar **Bateria: configurar Sem restrições**: abre a ficha Android; escolher Bateria > Sem restrições, se disponível. Não concede isenções automaticamente.
-5. Ativar deteção, ajustar nome/tempo/sensibilidades e **Guardar e aplicar**. Voltar à aplicação que quer mostrar. Testar pelo menos 20 ciclos.
+5. Os botões de permissões estão juntos no topo. Para **Ecrã desligado**, premir também **Permitir modificar definições do sistema** e ter o bloqueio do tablet em Nenhum.
+6. Ativar deteção, escolher o repouso, ajustar nome/tempo/sensibilidades e **Guardar e aplicar**. Voltar à aplicação que quer mostrar. Testar pelo menos 20 ciclos.
 
 **Não existe ativação de administrador/dono nesta versão.** O antigo `AdminReceiver` fica apenas como componente de compatibilidade, sem políticas `force-lock`, para remover autoridade após atualizar; é desativado no PackageManager depois de confirmada a remoção, desaparecendo das opções de administração. Antes disso, uma nova ativação manual é imediatamente retirada. Não existe `lockNow`, bypass de PIN, Accessibility Service, root ou escrita de brilho global.
 

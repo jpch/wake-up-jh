@@ -42,4 +42,20 @@ class KeepOnPolicyTest {
         policy.start(0); policy.stop(); policy.start(100)
         assertEquals(2, display.acquisitions)
     }
+
+    @Test fun idleScreenOffReleasesDisplayAndKeepsCpu() {
+        val display = Lock(); val cpu = Lock(); val policy = KeepOnPolicy(display, cpu)
+        policy.start(0)
+        policy.holdDisplay = false
+        policy.tick(1_000)
+        assertFalse(display.held); assertTrue(cpu.held)
+        assertEquals(1, display.releases)
+        policy.tick(300_000)
+        assertFalse(display.held); assertTrue(cpu.held)
+        assertEquals(1, display.acquisitions)
+        policy.holdDisplay = true
+        policy.tick(301_000)
+        assertTrue(display.held)
+        assertEquals(2, display.acquisitions)
+    }
 }

@@ -17,7 +17,8 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) return
         // Never open a camera on boot when the OS forbids it. Ask for a user-visible start.
         val settings = AppSettings(context)
-        if (!LegacyAdminCleanup.run(context, settings) || !settings.enabled || !android.provider.Settings.canDrawOverlays(context)) return
+        val idleReady = if (settings.idleScreenOff) android.provider.Settings.System.canWrite(context) else android.provider.Settings.canDrawOverlays(context)
+        if (!LegacyAdminCleanup.run(context, settings) || !settings.enabled || !idleReady) return
         if (Build.VERSION.SDK_INT < 35 && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             try { ContextCompat.startForegroundService(context, Intent(context, MotionService::class.java)); return }
             catch (_: RuntimeException) { /* while-in-use/vendor restriction: fall through to notification */ }
@@ -27,7 +28,7 @@ class BootReceiver : BroadcastReceiver() {
         val open = PendingIntent.getActivity(context, 1, Intent(context, SettingsActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             manager.notify(2, NotificationCompat.Builder(context, "restart").setSmallIcon(R.drawable.ic_motion)
-                .setContentTitle("Wake-up JH: retomar deteção").setContentText("Toque para abrir e iniciar a câmara após o arranque.")
+                .setContentTitle("Motion Wake: retomar deteção").setContentText("Toque para abrir e iniciar a câmara após o arranque.")
                 .setContentIntent(open).setAutoCancel(true).build())
         }
     }
