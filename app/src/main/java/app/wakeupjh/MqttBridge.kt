@@ -12,7 +12,7 @@ import javax.net.ssl.SSLSocketFactory
 class MqttBridge(private val settings: AppSettings, private val command: (Boolean) -> Unit) {
     private val closed = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadScheduledExecutor()
-    private val base = "wakeupjh/" + settings.deviceId
+    private val base = "motionwake/" + settings.deviceId
     @Volatile private var client: MqttAsyncClient? = null
     @Volatile private var motion = false
     @Volatile private var screen = false
@@ -20,7 +20,7 @@ class MqttBridge(private val settings: AppSettings, private val command: (Boolea
         executor.execute {
             if (closed.get()) return@execute
             try {
-                val c = MqttAsyncClient("${if (settings.tls) "ssl" else "tcp"}://${settings.host}:${settings.port}", "wjh-${settings.deviceId}", MemoryPersistence())
+                val c = MqttAsyncClient("${if (settings.tls) "ssl" else "tcp"}://${settings.host}:${settings.port}", "mw-${settings.deviceId}", MemoryPersistence())
                 client = c
                 c.setCallback(object : MqttCallbackExtended {
                     override fun connectComplete(reconnect: Boolean, serverURI: String?) {
@@ -71,15 +71,15 @@ class MqttBridge(private val settings: AppSettings, private val command: (Boolea
     }
     private fun discover() {
         val id = settings.deviceId
-        val device = JSONObject().put("identifiers", org.json.JSONArray().put("wakeupjh_$id"))
-            .put("name", settings.deviceName).put("manufacturer", "Wake-up JH").put("model", "Android motion utility").put("sw_version", "0.1.4")
+        val device = JSONObject().put("identifiers", org.json.JSONArray().put("motionwake_$id"))
+            .put("name", settings.deviceName).put("manufacturer", "Motion Wake").put("model", "Android motion utility").put("sw_version", "0.1.4")
         for ((component, entity) in listOf("binary_sensor" to "motion", "switch" to "screen")) {
             val json = JSONObject().put("name", if (entity == "motion") "Movimento" else "Ecrã")
-                .put("unique_id", "wakeupjh_${id}_$entity").put("device", device)
+                .put("unique_id", "motionwake_${id}_$entity").put("device", device)
                 .put("state_topic", "$base/$entity/state").put("availability_topic", "$base/availability")
                 .put("payload_on", "ON").put("payload_off", "OFF")
             if (entity == "motion") json.put("device_class", "motion") else json.put("command_topic", "$base/screen/set")
-            publish("homeassistant/$component/wakeupjh_$id/$entity/config", json.toString())
+            publish("homeassistant/$component/motionwake_$id/$entity/config", json.toString())
         }
     }
     fun state(isMotion: Boolean, isScreenOn: Boolean) {

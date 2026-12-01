@@ -1,4 +1,4 @@
-# Wake-up JH
+# Motion Wake
 
 **v0.1.4** — controlo visual do ecrã por movimento, sem substituir a aplicação aberta. APK nas [releases](https://github.com/jpch/wake-up-jh/releases).
 
@@ -18,15 +18,15 @@
 
 ### Limite importante: barras e zonas protegidas
 
-A janela pede a área inteira (`MATCH_PARENT`, layout sem limites e recortes incluídos), **mas `TYPE_APPLICATION_OVERLAY` fica abaixo das janelas críticas do Android**. Não é possível garantir que tape barras de estado/navegação, teclado, notificações ou indicadores de privacidade em todos os dispositivos; o sistema e outras apps podem ocultar sobreposições. Se a app de painel já usar modo imersivo, o resultado pode parecer totalmente preto. O Wake-up JH não força esse modo noutra app e não promete ocultar as barras: fazê-lo universalmente exigiria outra arquitetura/permissões que não foram adicionadas.
+A janela pede a área inteira (`MATCH_PARENT`, layout sem limites e recortes incluídos), **mas `TYPE_APPLICATION_OVERLAY` fica abaixo das janelas críticas do Android**. Não é possível garantir que tape barras de estado/navegação, teclado, notificações ou indicadores de privacidade em todos os dispositivos; o sistema e outras apps podem ocultar sobreposições. Se a app de painel já usar modo imersivo, o resultado pode parecer totalmente preto. O Motion Wake não força esse modo noutra app e não promete ocultar as barras: fazê-lo universalmente exigiria outra arquitetura/permissões que não foram adicionadas.
 
 Referências: [WindowManager.LayoutParams](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#TYPE_APPLICATION_OVERLAY), [PowerManager](https://developer.android.com/reference/android/os/PowerManager#SCREEN_BRIGHT_WAKE_LOCK). O lock de ecrã é uma API legada ainda disponível; não depende do `FLAG_KEEP_SCREEN_ON` de uma Activity em segundo plano. O brilho mínimo real e o efeito do override da janela dependem do dispositivo. Num LCD pode continuar a notar-se luz.
 
 ## Instalar / atualizar
 
 1. Na v0.1.3, parar a deteção. Instalar **por cima**, sem desinstalar nem apagar dados: `adb install -r wake-up-jh-v0.1.4.apk`, ou abrir o APK no tablet. A chave fixa e o pacote mantêm-se; `versionCode=5`.
-2. Abrir Wake-up JH. A migração restaura primeiro o keyguard se a app era dona; só depois retira o papel de dona e o administrador antigo. Se a remoção for assíncrona/falhar, fica pendente e repete ao abrir; não inicia a deteção até confirmar. Não configura PIN nem apaga dados.
-3. Premir **Permitir Mostrar sobre outras apps** e autorizar no Android. O estado atualiza ao regressar. Android 13+: se existir bloqueio por definições restritas, ir a Apps > Wake-up JH > ⋮ > Permitir definições restritas; o atalho **Abrir definições da app** ajuda, mas a opção varia.
+2. Abrir Motion Wake. A migração restaura primeiro o keyguard se a app era dona; só depois retira o papel de dona e o administrador antigo. Se a remoção for assíncrona/falhar, fica pendente e repete ao abrir; não inicia a deteção até confirmar. Não configura PIN nem apaga dados.
+3. Premir **Permitir Mostrar sobre outras apps** e autorizar no Android. O estado atualiza ao regressar. Android 13+: se existir bloqueio por definições restritas, ir a Apps > Motion Wake > ⋮ > Permitir definições restritas; o atalho **Abrir definições da app** ajuda, mas a opção varia.
 4. Conceder **Câmara** e **Notificações**. Usar **Bateria: configurar Sem restrições**: abre a ficha Android; escolher Bateria > Sem restrições, se disponível. Não concede isenções automaticamente.
 5. Ativar deteção, ajustar nome/tempo/sensibilidades e **Guardar e aplicar**. Voltar à aplicação que quer mostrar. Testar pelo menos 20 ciclos.
 
@@ -40,7 +40,7 @@ API 26–34 tenta retomar se já estava ativada e as permissões existem; o fabr
 
 - Ativar MQTT e indicar host DNS/IPv4 sem esquema, porta e credenciais. Em Android 17+, permitir rede local quando pedido. TLS ligado por omissão, cadeia e hostname verificados; sem opção de ignorar certificados. Certificados autoassinados precisam de infraestrutura confiável fora desta app.
 - HA discovery: `binary_sensor` movimento e `switch` Ecrã; UUID por instalação, nome livre sem duplicar entidades. `screen/set` aceita apenas `ON`/`OFF` exatos, não retidos e de tamanho limitado. `ON` retira o preto e inicia prazo; `OFF` mostra preto sem desligar deteção. Movimento forte/toque voltam a acordar.
-- Estado `screen/state`: ON = sem preto e dispositivo interativo; OFF = preto ou ecrã fisicamente apagado. Reflete a janela da app, não certifica visibilidade de janelas protegidas Android. Tópicos: `wakeupjh/<UUID>/motion/state`, `screen/state`, `screen/set`, `availability`; discovery em `homeassistant/...`; LWT online/offline. Reconexão volta a publicar estado. Com o bloqueio seguro/power-button ativo, comandos não o ultrapassam.
+- Estado `screen/state`: ON = sem preto e dispositivo interativo; OFF = preto ou ecrã fisicamente apagado. Reflete a janela da app, não certifica visibilidade de janelas protegidas Android. Tópicos: `motionwake/<UUID>/motion/state`, `screen/state`, `screen/set`, `availability`; discovery em `homeassistant/...`; LWT online/offline. Reconexão volta a publicar estado. Com o bloqueio seguro/power-button ativo, comandos não o ultrapassam.
 - Sem TLS é uma escolha explícita apenas para LAN confiável: credenciais e comandos circulam sem cifra. Usar credencial/ACL por tablet, restrita aos seus tópicos. Quem publicar comandos pode tapar/destapar visualmente o painel, nunca desbloquear PIN. Sem rede/broker, a deteção local mantém-se. Desativar MQTT anuncia offline; discovery retido pode precisar de remoção manual.
 
 ## Checklist físico — ainda por executar
@@ -74,7 +74,7 @@ A tag estável `vX.Y.Z` tem de apontar para um commit em `main`. O workflow volt
 
 **Migração única das versões v0.1.0–v0.1.2:** é necessário **desinstalar a versão debug** antes de instalar uma versão com chave fixa, porque o Android recusa atualizar entre certificados diferentes. Isto apaga definições/identidade MQTT; anotar a configuração privadamente e parar a deteção primeiro. Em modo Administrador, revogar a administração antes de remover. Em modo Dono, a remoção pode exigir **reposição de fábrica** (apaga o tablet); não tentar contornar políticas. Depois instalar e abrir a app pelos passos acima. **As versões seguintes assinadas com esta mesma chave instalam por cima**, mantendo dados, desde que o `versionCode` aumente; por ADB usar `adb install -r wake-up-jh-vX.Y.Z.apk`.
 
-Certificado público fixo: RSA 4096, CN genérico `Wake Up JH`, validade de 40 anos a partir da geração. Impressão digital **SHA-256 do certificado** (não é o checksum do APK):
+Certificado público fixo: RSA 4096, CN genérico `Motion Wake`, validade de 40 anos a partir da geração. Impressão digital **SHA-256 do certificado** (não é o checksum do APK):
 
 ```text
 C8:B2:6A:FA:E9:07:6C:99:CF:F9:05:28:F0:51:E8:8C:81:6D:7F:3E:AB:7D:71:42:2A:59:B4:8E:1E:7B:30:18
