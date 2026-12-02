@@ -67,7 +67,7 @@ class ForegroundTaskContractTest {
         assertTrue(service.contains("PowerManager.PARTIAL_WAKE_LOCK"))
         assertTrue(service.contains("keepOn.start(")); assertTrue(service.contains("keepOn.tick(now)")); assertTrue(service.contains("keepOn.stop()"))
         assertFalse(service.contains("syncInteractive"))
-        assertFalse(service.substringAfter("private fun action(").substringBefore("private fun publishState").contains("Lock"))
+        assertFalse(service.substringAfter("private fun action(").substringBefore("override fun onDestroy()").contains("Lock"))
         assertTrue(service.contains("keepOn.holdDisplay"))
         assertTrue(service.contains("applyDisplayLock()"))
     }
@@ -78,6 +78,17 @@ class ForegroundTaskContractTest {
         assertTrue(service.contains("keyguard.isKeyguardLocked"))
         assertTrue(service.contains("overlay.close()"))
         assertTrue(service.contains("screenOffTimeout.restoreIfNeeded()"))
+    }
+    @Test fun noNetworkOrDataSending() {
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        for (permission in listOf("android.permission.INTERNET", "ACCESS_LOCAL_NETWORK", "ACCESS_NETWORK_STATE")) assertFalse(permission, manifest.contains(permission))
+        assertFalse(File("build.gradle.kts").readText().contains("paho"))
+        for (api in listOf("Mqtt", "java.net.", "Socket", "HttpURLConnection", "okhttp")) assertFalse(api, sources.contains(api))
+    }
+    @Test fun screenOffModeCoversAppsWithoutKeepingScreenOn() {
+        val overlay = source("BlackOverlay")
+        assertTrue(overlay.contains("(if (keepScreenOn) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0)"))
+        assertTrue(source("MotionService").contains("if (mayTurnDisplayOff() && Settings.canDrawOverlays(this)) overlay.show(keepScreenOn = false) else overlay.hide()"))
     }
     @Test fun cameraRetryAndStaleFrameResetArePresent() {
         val service = source("MotionService")

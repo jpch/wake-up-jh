@@ -17,7 +17,8 @@ class BlackOverlay(private val context: Context, private val wake: () -> Unit) {
     private var hidePending = false
     val visible get() = view != null
     @Suppress("DEPRECATION")
-    fun show() {
+    /** keepScreenOn = false is used in screen-off mode: the opaque cover hides apps that hold the screen on. */
+    fun show(keepScreenOn: Boolean = true) {
         hidePending = false
         if (view != null) return
         val black = View(context).apply {
@@ -41,7 +42,7 @@ class BlackOverlay(private val context: Context, private val wake: () -> Unit) {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                (if (keepScreenOn) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0),
             PixelFormat.OPAQUE
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -49,7 +50,7 @@ class BlackOverlay(private val context: Context, private val wake: () -> Unit) {
             buttonBrightness = 0.0f
             if (Build.VERSION.SDK_INT >= 30) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             else if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            title = "Wake-up JH — ecrã preto"
+            title = "Motion Wake — ecrã preto"
         }
         windows.addView(black, params)
         view = black

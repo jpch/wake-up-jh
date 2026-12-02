@@ -46,11 +46,9 @@ class MotionService : LifecycleService() {
     private lateinit var cpuLock: PowerManager.WakeLock
     private lateinit var displayLock: PowerManager.WakeLock
     private var provider: ProcessCameraProvider? = null
-    private var mqtt: MqttBridge? = null
     private var cameraReady = false
     private var started = false
     private var destroyed = false
-    private var lastMotion: Long? = null
     private var lastFrameAt = Long.MIN_VALUE
     private var detector = MotionDetector()
     private val tick = object : Runnable {
@@ -72,7 +70,6 @@ class MotionService : LifecycleService() {
             } else action(state.tick(now))
             applyDisplayLock()
             keepOn.tick(now)
-            publishState(now)
             handler.postDelayed(this, 1000)
         }
     }
@@ -81,6 +78,7 @@ class MotionService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         settings = AppSettings(this)
+        settings.purgeRemovedBrokerSettings()
         screenOffTimeout = ScreenOffTimeout.from(this, settings)
         screenOffTimeout.restoreIfNeeded()
         keyguard = getSystemService(KeyguardManager::class.java)
@@ -89,7 +87,6 @@ class MotionService : LifecycleService() {
                 action(state.command(true, SystemClock.elapsedRealtime()))
                 applyDisplayLock()
                 keepOn.tick(SystemClock.elapsedRealtime())
-                publishState(SystemClock.elapsedRealtime())
             }
         }
         power = getSystemService(PowerManager::class.java)
@@ -130,16 +127,6 @@ class MotionService : LifecycleService() {
         state = ScreenState(settings.idleSeconds * 1000L, settings.wakePercent / 100.0, settings.keepPercent / 100.0)
         state.command(true, SystemClock.elapsedRealtime())
         keepOn.start(SystemClock.elapsedRealtime())
-        if (settings.mqttEnabled) {
-            mqtt = MqttBridge(settings) { on -> handler.post {
-                if (!destroyed && !keyguard.isKeyguardLocked && (power.isInteractive || settings.idleScreenOff)) {
-                    action(state.command(on, SystemClock.elapsedRealtime()))
-                    applyDisplayLock()
-                    keepOn.tick(SystemClock.elapsedRealtime())
-                    publishState(SystemClock.elapsedRealtime())
-                }
-            } }.also { it.start() }
-        }
         handler.post(tick)
         openCamera()
         return START_STICKY
@@ -195,12 +182,10 @@ class MotionService : LifecycleService() {
                 if (score != null) {
                     RuntimeStatus.score = score
                     if (keyguard.isKeyguardLocked || (!settings.idleScreenOff && !power.isInteractive)) return@post
-                    if (score >= settings.keepPercent / 100.0) lastMotion = now
                     val result = state.motion(score, now)
                     action(result)
                     applyDisplayLock()
                     keepOn.tick(now)
-                    publishState(now)
                 }
             }
         } catch (_: Exception) { RuntimeStatus.message = "Falha ao analisar frame da câmara." }
@@ -224,7 +209,8 @@ class MotionService : LifecycleService() {
                 }
                 ScreenState.Action.SLEEP -> {
                     if (settings.idleScreenOff) {
-                        overlay.hide()
+                        // Opaque cover without keep-screen-on: a fully covered app (e.g. a live camera stream) stops holding the display on.
+                        if (mayTurnDisplayOff() && Settings.canDrawOverlays(this)) overlay.show(keepScreenOn = false) else overlay.hide()
                         if (mayTurnDisplayOff()) {
                             if (!screenOffTimeout.shorten()) {
                                 RuntimeStatus.message = "Não foi possível encurtar o tempo até o ecrã apagar. Verifique modificar definições do sistema."
@@ -242,16 +228,12 @@ class MotionService : LifecycleService() {
             stopSelf()
         }
     }
-    private fun publishState(now: Long) {
-        mqtt?.state(lastMotion?.let { now - it < 2000 } ?: false, power.isInteractive && !overlay.visible)
-    }
     override fun onDestroy() {
         destroyed = true
         RuntimeStatus.running = false
         handler.removeCallbacksAndMessages(null)
         provider?.unbindAll()
         analysisExecutor.shutdownNow()
-        mqtt?.close()
         try { if (::overlay.isInitialized) overlay.close() }
         finally {
             if (::screenOffTimeout.isInitialized) screenOffTimeout.restoreIfNeeded()

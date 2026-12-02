@@ -11,7 +11,7 @@ android {
     namespace = "app.wakeupjh"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
-    defaultConfig { applicationId = "app.wakeupjh"; minSdk = 26; targetSdk = 37; versionCode = 6; versionName = "0.1.5" }
+    defaultConfig { applicationId = "app.wakeupjh"; minSdk = 26; targetSdk = 37; versionCode = 7; versionName = "0.1.6" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     signingConfigs {
         if (hasReleaseSigning) {
@@ -39,7 +39,6 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.5.1")
     implementation("androidx.camera:camera-lifecycle:1.5.1")
     implementation("androidx.security:security-crypto:1.1.0")
-    implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")
     testImplementation("junit:junit:4.13.2")
 }
 
