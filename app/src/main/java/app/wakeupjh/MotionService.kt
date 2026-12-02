@@ -198,6 +198,12 @@ class MotionService : LifecycleService() {
         keepOn.holdDisplay = !settings.idleScreenOff || state.screenOn || keyguard.isKeyguardLocked
     }
 
+    private fun shortenTimeout() {
+        if (!screenOffTimeout.shorten()) {
+            RuntimeStatus.message = "Não foi possível encurtar o tempo até o ecrã apagar. Verifique modificar definições do sistema."
+        }
+    }
+
     private fun mayTurnDisplayOff() = !keyguard.isKeyguardSecure && !keyguard.isKeyguardLocked
 
     private fun action(action: ScreenState.Action) {
@@ -209,14 +215,16 @@ class MotionService : LifecycleService() {
                 }
                 ScreenState.Action.SLEEP -> {
                     if (settings.idleScreenOff) {
-                        // Opaque cover without keep-screen-on: a fully covered app (e.g. a live camera stream) stops holding the display on.
-                        if (mayTurnDisplayOff() && Settings.canDrawOverlays(this)) overlay.show(keepScreenOn = false) else overlay.hide()
-                        if (mayTurnDisplayOff()) {
-                            if (!screenOffTimeout.shorten()) {
-                                RuntimeStatus.message = "Não foi possível encurtar o tempo até o ecrã apagar. Verifique modificar definições do sistema."
-                            }
-                        } else {
+                        if (!mayTurnDisplayOff()) {
+                            overlay.hide()
                             screenOffTimeout.restoreIfNeeded()
+                        } else if (Settings.canDrawOverlays(this)) {
+                            // Fade to an opaque cover without keep-screen-on, then let the display turn off.
+                            // A fully covered app (e.g. a live camera stream) stops holding the display on.
+                            overlay.show(keepScreenOn = false) { if (!state.screenOn && mayTurnDisplayOff()) shortenTimeout() }
+                        } else {
+                            overlay.hide()
+                            shortenTimeout()
                         }
                     } else overlay.show()
                 }

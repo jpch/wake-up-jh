@@ -55,7 +55,7 @@ class ForegroundTaskContractTest {
     }
     @Test fun overlayIsOpaqueAndNotTouchThroughOrFocusable() {
         val overlay = source("BlackOverlay")
-        for (required in listOf("TYPE_APPLICATION_OVERLAY", "Color.BLACK", "PixelFormat.OPAQUE", "FLAG_NOT_FOCUSABLE", "FLAG_LAYOUT_IN_SCREEN", "FLAG_LAYOUT_NO_LIMITS", "LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS", "FLAG_KEEP_SCREEN_ON", "screenBrightness = 0.0f")) assertTrue(required, overlay.contains(required))
+        for (required in listOf("TYPE_APPLICATION_OVERLAY", "Color.BLACK", "PixelFormat.OPAQUE", "FLAG_NOT_FOCUSABLE", "FLAG_LAYOUT_IN_SCREEN", "FLAG_LAYOUT_NO_LIMITS", "LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS", "FLAG_KEEP_SCREEN_ON", "screenBrightness = 0.0f", "layout.format = PixelFormat.OPAQUE", "FADE_IN_MS", "FADE_OUT_MS")) assertTrue(required, overlay.contains(required))
         assertFalse(overlay.contains("FLAG_NOT_TOUCHABLE")); assertFalse(overlay.contains("dispatchTouchEvent"))
         assertTrue(overlay.contains("MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL"))
         assertTrue(overlay.contains("if (touching) { hidePending = true; return }"))
@@ -88,7 +88,7 @@ class ForegroundTaskContractTest {
     @Test fun screenOffModeCoversAppsWithoutKeepingScreenOn() {
         val overlay = source("BlackOverlay")
         assertTrue(overlay.contains("(if (keepScreenOn) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0)"))
-        assertTrue(source("MotionService").contains("if (mayTurnDisplayOff() && Settings.canDrawOverlays(this)) overlay.show(keepScreenOn = false) else overlay.hide()"))
+        assertTrue(source("MotionService").contains("overlay.show(keepScreenOn = false) { if (!state.screenOn && mayTurnDisplayOff()) shortenTimeout() }"))
     }
     @Test fun cameraRetryAndStaleFrameResetArePresent() {
         val service = source("MotionService")
