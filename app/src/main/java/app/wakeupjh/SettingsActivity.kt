@@ -8,9 +8,9 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
 import android.view.View
 import android.view.WindowManager
 import android.widget.*
@@ -23,13 +23,6 @@ class SettingsActivity : Activity() {
     private lateinit var timeout: EditText
     private lateinit var wake: EditText
     private lateinit var keep: EditText
-    private lateinit var device: EditText
-    private lateinit var mqtt: Switch
-    private lateinit var host: EditText
-    private lateinit var port: EditText
-    private lateinit var user: EditText
-    private lateinit var password: EditText
-    private lateinit var tls: Switch
     private lateinit var status: TextView
     private lateinit var overlayStatus: TextView
     private lateinit var writeStatus: TextView
@@ -50,12 +43,13 @@ class SettingsActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         settings = AppSettings(this)
+        settings.purgeRemovedBrokerSettings()
         keyguard = getSystemService(KeyguardManager::class.java)
         contentLayout = LinearLayout(this).apply { filterTouchesWhenObscured = true; orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 32) }
         setContentView(ScrollView(this).apply { addView(contentLayout) })
         LegacyAdminCleanup.run(this, settings)
-        text("Motion Wake · 0.1.5", 24f)
-        text("Análise local da câmara frontal, sem gravar imagens. Sem movimento, o ecrã pode ficar preto (como até agora) ou mesmo desligado. Não bloqueia nem abre outra app.")
+        text("Motion Wake · 0.1.6", 24f)
+        text("Análise local da câmara frontal, sem gravar imagens nem enviar dados. Sem movimento, o ecrã pode ficar preto (como até agora) ou mesmo desligado. Não bloqueia nem abre outra app.")
         text("Permissões", 18f)
         permissionsLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -79,7 +73,7 @@ class SettingsActivity : Activity() {
         modes.addView(offMode)
         modes.check(if (settings.idleScreenOff) offMode.id else blackMode.id)
         contentLayout.addView(modes)
-        text("O ecrã preto mantém o ecrã ligado, com uma camada preta e brilho mínimo. O ecrã desligado apaga mesmo o ecrã, encurtando o tempo até apagar nas definições do sistema e restaurando-o ao acordar. Serve para tablets sem bloqueio de ecrã. Não usa administrador do dispositivo.", 14f)
+        text("O ecrã preto mantém o ecrã ligado, com uma camada preta e brilho mínimo. O ecrã desligado apaga mesmo o ecrã, encurtando o tempo até apagar nas definições do sistema e restaurando-o ao acordar. Se Mostrar sobre outras apps estiver permitido, também tapa a app aberta com preto, para que um vídeo ou stream de câmara deixe de impedir o ecrã de apagar. Serve para tablets sem bloqueio de ecrã. Não usa administrador do dispositivo.", 14f)
         text("Com o ecrã preto, o Android pode manter barras, gestos e indicadores de privacidade por cima; a app não contorna estas proteções.", 14f)
         status = text("")
         enabled = toggle("Ativar deteção", settings.enabled)
@@ -87,18 +81,6 @@ class SettingsActivity : Activity() {
         text("Sensibilidade: percentagem de píxeis alterados; menor = mais sensível. O limiar de manter ligado deve ser ≤ ao de acender.")
         wake = field("Acender: % de píxeis (1–100)", settings.wakePercent.toString(), true)
         keep = field("Manter ligado: % de píxeis (1–100)", settings.keepPercent.toString(), true)
-        device = field("Nome do tablet (1–64 caracteres)", settings.deviceName)
-        mqtt = toggle("Home Assistant / MQTT (opcional)", settings.mqttEnabled)
-        host = field("Host do broker (DNS ou IPv4, sem esquema)", settings.host)
-        port = field("Porta MQTT", settings.port.toString(), true)
-        user = field("Utilizador MQTT", settings.user)
-        password = field("Palavra-passe MQTT", settings.password).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            isSaveEnabled = false
-        }
-        tls = toggle("TLS: validar certificado e nome do servidor", settings.tls)
-        text("Sem TLS, credenciais e comandos circulam sem cifra. Use apenas numa LAN de confiança e dê a cada tablet um utilizador/ACL próprios. Porta habitual: 8883 com TLS; 1883 sem TLS.")
         button("Guardar e aplicar") { save() }
         button("Parar já") {
             settings.enabled = false; enabled.isChecked = false
@@ -141,22 +123,15 @@ class SettingsActivity : Activity() {
     private fun requestRuntimePermissions() {
         val permissions = mutableListOf(Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-        if (Build.VERSION.SDK_INT >= 37 && mqtt.isChecked) permissions.add(Manifest.permission.ACCESS_LOCAL_NETWORK)
         requestPermissions(permissions.toTypedArray(), 1)
     }
     private fun save() {
         val idle = timeout.text.toString().toIntOrNull()
         val w = wake.text.toString().toIntOrNull()
         val k = keep.text.toString().toIntOrNull()
-        val p = port.text.toString().toIntOrNull()
-        val name = device.text.toString().trim()
-        val hostname = host.text.toString().trim()
         fun error(message: String) { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
         if (idle == null || idle !in 5..3600 || w == null || w !in 1..100 || k == null || k !in 1..w) { error("Valide tempo e sensibilidades (manter ≤ acender)."); return }
-        if (name.isBlank() || name.length > 64) { error("O nome deve ter entre 1 e 64 caracteres."); return }
-        if (p == null || p !in 1..65535 || (mqtt.isChecked && !MqttInput.validHost(hostname))) { error("Host ou porta MQTT inválidos."); return }
         if (enabled.isChecked && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestRuntimePermissions(); error("Conceda a câmara e volte a guardar."); return }
-        if (mqtt.isChecked && Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) { requestRuntimePermissions(); error("Permita acesso à rede local para MQTT e volte a guardar."); return }
         if (!LegacyAdminCleanup.run(this, settings)) { error("Migração da administração pendente; volte a abrir a app."); return }
         val screenOff = offMode.isChecked
         if (enabled.isChecked && screenOff) {
@@ -167,9 +142,6 @@ class SettingsActivity : Activity() {
         // Stop fully before allowing a new configuration; a restart is queued after onDestroy.
         stopService(Intent(this, MotionService::class.java))
         settings.idleSeconds = idle; settings.wakePercent = w; settings.keepPercent = k
-        settings.deviceName = name; settings.mqttEnabled = mqtt.isChecked
-        settings.host = hostname; settings.port = p; settings.user = user.text.toString()
-        settings.password = password.text.toString(); settings.tls = tls.isChecked
         settings.idleScreenOff = screenOff
         settings.enabled = enabled.isChecked
         if (settings.enabled) {

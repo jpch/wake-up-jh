@@ -46,3 +46,7 @@ Entradas analisadas: launcher, broadcasts de arranque/admin, buffer YUV, host/po
 - **R-05 — Info — compatibilidade/consumo**: CPU/câmara continuam ativos e podem aquecer; OEM pode suspender câmara ao apagar; keyguard pode exigir desbloqueio; API35+ exige retoma manual ao arrancar. README/checklist obrigatório antes de operação autónoma.
 
 Nenhum teste de ataque foi dirigido a sistemas de terceiros. Provas locais: testes unitários de entradas/estados, inspeção de manifest/APK e assinatura, inventário OSV e pesquisa de código/credenciais. Hardware, HA real e comportamento TLS no tablet permanecem fora da evidência automática.
+
+## v0.1.6
+
+MQTT removed: no network permissions, no Paho dependency, no broker credentials stored (old values purged on start). R-02 and the MQTT rows above no longer apply.

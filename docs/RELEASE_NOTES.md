@@ -1,9 +1,8 @@
-# Motion Wake v0.1.5
+# Motion Wake v0.1.6
 
-- Permission buttons are grouped at the top of settings, close together: overlay, app settings, battery, camera and notifications, and modify system settings.
-- New idle option, default still **Black screen**:
-  - **Black screen**: current opaque overlay with minimum window brightness; display stays on.
-  - **Screen off**: actually turns the display off. For tablets with screen lock set to None. Shortens the system screen-off timeout to 1 second while idle, restores it on wake, and does not use device admin. Requires Modify system settings. Refuses to enable if a secure lock is set. Does not bypass PIN/power-button locks.
-- versionCode 6. Same application id and signing certificate as v0.1.4, so Obtainium/side-load can update in place once this tag is published.
+- **MQTT removed.** No broker connection, no Home Assistant discovery and no data sent anywhere. The app no longer requests Internet or local network permissions. Stored broker host, user, password, device name and id are deleted on first start after updating.
+- **Screen off works over apps that keep the screen on.** In Screen off mode, when Display over other apps is allowed, the app also covers the foreground app with an opaque black window that does not keep the screen on. A covered app, such as a Home Assistant dashboard with a live camera stream, should then stop holding the display on. Black screen mode is unchanged.
+- **Fade in and out.** The black screen fades in over 1.5 s while brightness ramps down, and fades out over 0.5 s on wake. In Screen off mode the display turns off only after the fade, and wakes to black before fading back to the app.
+- versionCode 7. Same application id and signing certificate, installs over v0.1.5.
 
-**Limits:** not physically tested. Some tablets may ignore a 1 second timeout or pause the camera while the panel is off. Black-screen overlay still cannot cover system bars.
+**Limits:** not physically tested. Whether a covered app stops holding the screen on depends on the Android version and device. A secure lock is still never bypassed; a Swipe lock still shows after the display turns off, so use lock screen None.
