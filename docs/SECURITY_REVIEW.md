@@ -96,4 +96,7 @@ Developer self-assessment, to be confirmed by the independent security review be
 | L-3 interface | Only Wi-Fi/hotspot/Ethernet local addresses are served. |
 | L-4 loopback | Dropped in release builds (it only admitted other apps on the device, which are not the Home Assistant host); tests use an injected policy. go2rtc runs on another machine, so nothing is lost. |
 | R8 | Enabled for release, see "Shrinking" above. |
-| Nits | `Manifest.permission.ACCESS_LOCAL_NETWORK`; unused `isTrackUri` removed; all `Transport` options scanned for `interleaved`; `ssrc` returned in `SETUP`. |
+| Nits | `Manifest.permission.ACCESS_LOCAL_NETWORK`; unused `isTrackUri` removed; all `Transport` options scanned for `interleaved`; `ssrc` returned in `SETUP`; `AppSettings.streamPassword` is validated with the current user name, as in the UI. |
+| N-1 stalled-viewer reaper | Stall is measured from the last successful socket write, and only after the per-viewer queue has overflowed. A successful `offer` (for example a later key frame after the queue was cleared) no longer resets the timer. |
+| N-2 trusted expiry / lockout level | `AuthThrottle.refresh` updates the trusted timestamp while a viewer is playing. The per-IP lock-out level halves after 15 minutes without failures. |
+| N-3 pre-auth slot reuse | `close()` removes the client from the cap tables before closing the socket, so a reconnect from the same address is not refused for a stale holder. The 1-unauthenticated-connection-per-IP cap is kept (a single host must not fill the 2-slot pre-auth pool) and documented in GO2RTC.md. |
