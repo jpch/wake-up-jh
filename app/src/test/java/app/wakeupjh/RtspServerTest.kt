@@ -163,6 +163,25 @@ class RtspServerTest {
         server.sendAccessUnit(byteArrayOf(0, 0, 0, 1, 0x65, 9, 9), 66_666, keyFrame = true)
         assertEquals(7, readInterleaved(s.socket)[12].toInt() and 0x1f)
     }
+    @Test fun stalledViewerThatNeverReadsIsClosed() {
+        start(RtspServer.Limits(failureDelayMs = 0, stalledViewerMs = 250, sendBufferBytes = 4_096))
+        val raw = Socket()
+        raw.receiveBufferSize = 2_048
+        raw.connect(java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), server.localPort), 2_000)
+        raw.soTimeout = 5_000
+        opened += raw
+        val s = Session(raw).login().play()
+        val au = byteArrayOf(0, 0, 0, 1, 0x65) + ByteArray(16_384)
+        val deadline = System.currentTimeMillis() + 6_000
+        var pts = 0L
+        while (System.currentTimeMillis() < deadline && server.clientCount > 0) {
+            server.sendAccessUnit(au, pts, keyFrame = true)
+            pts += 66_666
+            Thread.sleep(5)
+        }
+        assertEquals("viewer that never reads must be dropped", 0, server.clientCount)
+    }
+
     @Test fun unauthenticatedConnectionsAreCappedGloballyAndPerPeer() {
         start(RtspServer.Limits(maxUnauthenticated = 2, maxUnauthenticatedPerPeer = 10, failureDelayMs = 0))
         val a = open(); val b = open()

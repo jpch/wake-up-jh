@@ -43,7 +43,7 @@ class AppSettings(context: Context) {
         set(value) { require(value == null || StreamCredentials.validUser(value)); putOrRemove("stream_user", value) }
     var streamPassword: String?
         get() = preferences.getString("stream_password", null)
-        set(value) { require(value == null || StreamCredentials.validPassword(value)); putOrRemove("stream_password", value) }
+        set(value) { require(value == null || StreamCredentials.validPassword(value, streamUser)); putOrRemove("stream_password", value) }
     private fun putOrRemove(key: String, value: String?) {
         val editor = preferences.edit()
         if (value == null) editor.remove(key) else editor.putString(key, value)

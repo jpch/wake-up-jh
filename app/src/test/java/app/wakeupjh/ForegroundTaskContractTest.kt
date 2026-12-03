@@ -120,6 +120,7 @@ class ForegroundTaskContractTest {
         assertTrue(source("MotionService").contains("if (!StreamCredentials.valid(user, password))"))
         assertTrue(source("MotionService").contains("Manifest.permission.ACCESS_LOCAL_NETWORK"))
         assertTrue(source("RtspAuth").contains("init { require(StreamCredentials.valid(user, password))"))
+        assertTrue(appSettings.contains("StreamCredentials.validPassword(value, streamUser)"))
     }
     @Test fun audioIsNeverRecordedStoredOrSent() {
         assertTrue(source("AppSettings").contains("preferences.getBoolean(\"sound\", false)"))

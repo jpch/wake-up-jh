@@ -45,6 +45,8 @@ class RtspServer(
         val maxPreAuthChallenges: Int = 3,
         val failureDelayMs: Long = 1_000,
         val stalledViewerMs: Long = 10_000,
+        /** When set (tests), shrinks the TCP send buffer so a non-reading viewer fills it quickly. */
+        val sendBufferBytes: Int? = null,
     )
 
     /** Which peers may connect. Production: no loopback, only Wi-Fi/Ethernet local addresses. Tests inject looser ones. */
@@ -147,7 +149,7 @@ class RtspServer(
         if (!policy.localAddressAllowed(socket.localAddress)) return false
         val key = peerKey(peer)
         if (throttle.blocked(key)) return false
-        val waiting = clients.filter { !it.authenticated }
+        val waiting = clients.filter { !it.isClosed && !it.authenticated }
         return waiting.size < limits.maxUnauthenticated && waiting.count { it.peer == key } < limits.maxUnauthenticatedPerPeer
     }
 
@@ -174,20 +176,24 @@ class RtspServer(
         private var preAuthOptions = 0
         private var preAuthChallenges = 0
         @Volatile private var closed = false
+        val isClosed: Boolean get() = closed
         @Volatile var authenticated = false
             private set
         @Volatile var playing = false
             private set
         @Volatile private var waitForKeyFrame = true
-        @Volatile private var stalledSince = 0L
+        /** Set when the per-viewer queue overflows; cleared after a successful socket write. */
+        @Volatile private var overflowed = false
+        @Volatile private var lastWriteAt = 0L
 
         fun enforce(now: Long) {
             if (!playing && now - acceptedAt > limits.preAuthDeadlineMs) {
                 if (!authenticated) throttle.failure(peer) // Holding a slot without ever logging in is a strike.
                 close()
             }
-            val stalled = stalledSince
-            if (playing && stalled != 0L && now - stalled > limits.stalledViewerMs) close()
+            // A key frame can be queued again after a clear, so stall is measured from the last
+            // completed socket write, not from a failed offer.
+            if (playing && overflowed && lastWriteAt != 0L && now - lastWriteAt > limits.stalledViewerMs) close()
         }
 
         fun run() {
@@ -195,6 +201,7 @@ class RtspServer(
                 socket.soTimeout = (limits.preAuthDeadlineMs + 1_000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
+                limits.sendBufferBytes?.let { try { socket.sendBufferSize = it } catch (_: java.net.SocketException) { } }
                 val input = BufferedInputStream(socket.getInputStream())
                 output = socket.getOutputStream()
                 while (!closed) {
@@ -274,18 +281,18 @@ class RtspServer(
 
         /** Moves this connection from the small pre-auth pool to the authenticated pool, if there is room. */
         private fun promote(): Boolean = synchronized(this@RtspServer) {
-            if (clients.count { it.authenticated } >= limits.maxAuthenticated) false else { authenticated = true; true }
+            if (clients.count { !it.isClosed && it.authenticated } >= limits.maxAuthenticated) false else { authenticated = true; true }
         }
 
         fun offer(data: ByteArray, presentationUs: Long, keyFrame: Boolean) {
             val rtp = packetizer ?: return
             if (waitForKeyFrame && !keyFrame) return
             val packets = synchronized(rtp) { rtp.packetize(data, presentationUs, keyFrame, sps, pps) }
-            if (queue.offer(packets)) { waitForKeyFrame = false; stalledSince = 0; return }
+            if (queue.offer(packets)) { waitForKeyFrame = false; return }
             // Slow viewer: drop until the next key frame instead of buffering without limit; give up if it stays stuck.
             queue.clear()
             waitForKeyFrame = true
-            if (stalledSince == 0L) stalledSince = clock()
+            overflowed = true
             onKeyFrameNeeded()
         }
 
@@ -294,13 +301,19 @@ class RtspServer(
                 while (!closed) {
                     val packets = queue.poll(1, TimeUnit.SECONDS) ?: continue
                     write(packets)
+                    throttle.refresh(peer) // Keep the viewer trusted for the global lock-out while it is playing.
                 }
             } catch (_: IOException) {
             } catch (_: InterruptedException) {
             } finally { close() }
         }
 
-        private fun write(bytes: ByteArray) = synchronized(writeLock) { output.write(bytes); output.flush() }
+        private fun write(bytes: ByteArray) = synchronized(writeLock) {
+            output.write(bytes)
+            output.flush()
+            lastWriteAt = clock()
+            overflowed = false
+        }
 
         /** Reads one request head. Interleaved '$' frames are refused before PLAY; afterwards (RTCP reports) skipped. */
         private fun readHead(input: InputStream): String? {
@@ -334,12 +347,16 @@ class RtspServer(
         }
 
         fun close() {
-            if (closed) return
-            closed = true
+            // Free the pre-auth / authenticated slot before the peer sees the socket close,
+            // so a reconnect from the same address is not refused for a stale holder.
+            synchronized(this) {
+                if (closed) return
+                closed = true
+            }
             playing = false
             queue.clear()
-            closeQuietly(socket)
             clients.remove(this)
+            closeQuietly(socket)
         }
     }
 
