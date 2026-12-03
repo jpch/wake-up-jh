@@ -20,7 +20,9 @@ class ForegroundTaskContractTest {
         assertEquals(".SettingsActivity", activities.item(0).attributes.getNamedItem("android:name").nodeValue)
     }
     @Test fun noLockOrCredentialBypassApis() {
-        for (call in listOf("lockNow", "setStatusBarDisabled", "resetPassword", "setPassword", "requestDismissKeyguard", "ACTION_ADD_DEVICE_ADMIN")) assertFalse(call, sources.contains(call))
+        for (call in listOf("lockNow", "setStatusBarDisabled", "resetPassword", "setPassword", "requestDismissKeyguard", "ACTION_ADD_DEVICE_ADMIN", "AccessibilityService", "BIND_ACCESSIBILITY_SERVICE", "dismissKeyguard", "disableKeyguard")) assertFalse(call, sources.contains(call))
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        assertFalse(manifest.contains("BIND_ACCESSIBILITY_SERVICE")); assertFalse(manifest.contains("DISABLE_KEYGUARD"))
         assertEquals(1, Regex("setKeyguardDisabled").findAll(sources).count())
         assertTrue(source("LegacyAdminCleanup").contains("setKeyguardDisabled(receiver, false)"))
         // v0.1.5 screen-off option, only when the keyguard is not secure and not locked. Still no admin or dismiss.
@@ -79,11 +81,56 @@ class ForegroundTaskContractTest {
         assertTrue(service.contains("overlay.close()"))
         assertTrue(service.contains("screenOffTimeout.restoreIfNeeded()"))
     }
-    @Test fun noNetworkOrDataSending() {
+    /** v0.1.7: network only for the opt-in RTSP server, confined to RtspServer.kt and server-side only. */
+    @Test fun networkIsInboundRtspServerOnly() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
-        for (permission in listOf("android.permission.INTERNET", "ACCESS_LOCAL_NETWORK", "ACCESS_NETWORK_STATE")) assertFalse(permission, manifest.contains(permission))
-        assertFalse(File("build.gradle.kts").readText().contains("paho"))
-        for (api in listOf("Mqtt", "java.net.", "Socket", "HttpURLConnection", "okhttp")) assertFalse(api, sources.contains(api))
+        assertEquals(1, Regex("android.permission.INTERNET").findAll(manifest).count())
+        assertTrue(manifest.contains("android.permission.ACCESS_LOCAL_NETWORK")) // Android 17: needed to accept LAN viewers.
+        for (permission in listOf("ACCESS_NETWORK_STATE", "ACCESS_WIFI_STATE", "CHANGE_NETWORK_STATE")) assertFalse(permission, manifest.contains(permission))
+        assertTrue(manifest.contains("android:usesCleartextTraffic=\"false\""))
+        val gradle = File("build.gradle.kts").readText()
+        for (library in listOf("paho", "okhttp", "retrofit", "firebase", "analytics", "crashlytics", "sentry", "ktor-")) assertFalse(library, gradle.contains(library))
+        assertTrue(gradle.contains("exclude(group = \"io.ktor\")"))
+        val others = directory.listFiles()!!.filter { it.extension == "kt" && it.name != "RtspServer.kt" }.joinToString("\n") { it.readText() }
+        for (api in listOf("Mqtt", "java.net.", "Socket", "HttpURLConnection", "okhttp", "URL(", "WebView", "DatagramSocket")) assertFalse(api, others.contains(api))
+        val server = source("RtspServer")
+        for (api in listOf("Socket(", "connect(", "DatagramSocket", "URL(", "HttpURLConnection", "okhttp", "Mqtt", "Log.", "println")) {
+            assertFalse(api, server.replace("ServerSocket(", "").contains(api))
+        }
+        assertTrue(server.contains("ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(port), BACKLOG) }"))
+        // The peer allow-list runs before any byte is read.
+        val accept = server.substringAfter("private fun acceptLoop(").substringBefore("private inner class Client")
+        assertTrue(accept.contains("if (!LanAddress.isAllowed(socket.inetAddress?.address) || clients.size >= MAX_CLIENTS)"))
+        assertFalse(accept.contains("getInputStream"))
+        // Every method but OPTIONS is authenticated; UDP transport is refused.
+        val handle = server.substringAfter("private fun handle(").substringBefore("fun offer(")
+        assertTrue(handle.indexOf("auth.verify(") < handle.indexOf("when (request.method)"))
+        assertTrue(handle.contains("461, \"Unsupported Transport\""))
+        // Stream off by default and refused without credentials.
+        val appSettings = source("AppSettings")
+        assertTrue(appSettings.contains("preferences.getBoolean(\"stream\", false)"))
+        assertTrue(source("MotionService").contains("if (!StreamCredentials.valid(user, password))"))
+        assertTrue(source("RtspAuth").contains("init { require(StreamCredentials.valid(user, password))"))
+    }
+    @Test fun audioIsNeverRecordedStoredOrSent() {
+        assertTrue(source("AppSettings").contains("preferences.getBoolean(\"sound\", false)"))
+        val audioUsers = directory.listFiles()!!.filter { it.extension == "kt" && it.readText().contains("AudioRecord") }.map { it.name }
+        assertEquals(listOf("SoundDetector.kt"), audioUsers)
+        val sound = source("SoundDetector")
+        for (api in listOf("MediaRecorder()", "setOutputFile", "FileOutputStream", "openFileOutput", "File(", "OutputStream", "MediaCodec", "MediaMuxer", "Encoder", "RtspServer", "Log.")) assertFalse(api, sound.contains(api))
+        for (api in listOf("MediaRecorder()", "setOutputFile", "MediaMuxer", "AudioEncoder", "MicrophoneSource")) assertFalse(api, sources.contains(api))
+        assertTrue(sound.contains("AudioLevel.rmsDbfs(samples, read)"))
+    }
+    @Test fun previewOnlyInsideSettingsNeverOverlay() {
+        assertFalse(source("BlackOverlay").contains("PreviewView"))
+        val previewUsers = directory.listFiles()!!.filter { it.extension == "kt" && it.readText().contains("PreviewView") }.map { it.name }
+        assertEquals(listOf("SettingsActivity.kt"), previewUsers)
+        val settings = source("SettingsActivity")
+        assertTrue(settings.contains("window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)"))
+        assertTrue(settings.contains("dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)"))
+        assertTrue(settings.contains("filterTouchesWhenObscured = true"))
+        assertTrue(settings.contains("RuntimeStatus.settingsOpen = true")); assertTrue(settings.contains("RuntimeStatus.settingsOpen = false"))
+        assertTrue(source("MotionService").contains("if (RuntimeStatus.settingsOpen) return@post"))
     }
     @Test fun screenOffModeCoversAppsWithoutKeepingScreenOn() {
         val overlay = source("BlackOverlay")

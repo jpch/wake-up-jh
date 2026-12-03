@@ -18,12 +18,16 @@ import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCase
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
+import android.util.Range
 import java.util.concurrent.Executors
 
 object RuntimeStatus {
@@ -31,6 +35,13 @@ object RuntimeStatus {
     @Volatile var frames = 0L
     @Volatile var score = 0.0
     @Volatile var message = "Parado"
+    /** Settings is in the foreground: it owns the camera for calibration; background detection pauses. */
+    @Volatile var settingsOpen = false
+    @Volatile var soundActive = false
+    @Volatile var soundMessage = ""
+    @Volatile var soundDbfs = AudioLevel.SILENCE_DBFS
+    @Volatile var streamActive = false
+    @Volatile var streamMessage = ""
 }
 
 class MotionService : LifecycleService() {
@@ -51,6 +62,12 @@ class MotionService : LifecycleService() {
     private var destroyed = false
     private var lastFrameAt = Long.MIN_VALUE
     private var detector = MotionDetector()
+    private var sound: SoundDetector? = null
+    private var lastLoudAt = Long.MIN_VALUE
+    private var rtsp: RtspServer? = null
+    private var streamEncoder: StreamEncoder? = null
+    private var foregroundType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+    private var bound: Array<UseCase> = emptyArray()
     private val tick = object : Runnable {
         override fun run() {
             if (destroyed || !started) return
@@ -63,10 +80,10 @@ class MotionService : LifecycleService() {
                 stopSelf(); return
             }
             // Respect power-button/PIN/system locks. Never attempt to dismiss or bypass them.
-            if (keyguard.isKeyguardLocked || (!settings.idleScreenOff && !power.isInteractive) || !cameraReady) {
+            if (keyguard.isKeyguardLocked || (!settings.idleScreenOff && !power.isInteractive) || !cameraReady || RuntimeStatus.settingsOpen) {
                 overlay.hide()
                 if (settings.idleScreenOff) screenOffTimeout.restoreIfNeeded()
-                if (!settings.idleScreenOff || keyguard.isKeyguardLocked) action(state.command(true, now))
+                if (!settings.idleScreenOff || keyguard.isKeyguardLocked || RuntimeStatus.settingsOpen) action(state.command(true, now))
             } else action(state.tick(now))
             applyDisplayLock()
             keepOn.tick(now)
@@ -79,6 +96,7 @@ class MotionService : LifecycleService() {
         super.onCreate()
         settings = AppSettings(this)
         settings.purgeRemovedBrokerSettings()
+        settings.migrateLegacyThresholds()
         screenOffTimeout = ScreenOffTimeout.from(this, settings)
         screenOffTimeout.restoreIfNeeded()
         keyguard = getSystemService(KeyguardManager::class.java)
@@ -109,30 +127,113 @@ class MotionService : LifecycleService() {
         }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("motion", "Deteção de movimento", NotificationManager.IMPORTANCE_LOW))
-        val open = PendingIntent.getActivity(this, 0, Intent(this, SettingsActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification = NotificationCompat.Builder(this, "motion").setSmallIcon(R.drawable.ic_motion)
-            .setContentTitle("Motion Wake ativo").setContentText("Câmara frontal: análise local de movimento. Toque para parar/configurar.")
-            .setContentIntent(open).setOngoing(true).build()
+        if (started) {
+            // Repeated start requests must still satisfy startForegroundService's contract.
+            try {
+                if (Build.VERSION.SDK_INT >= 30) startForeground(1, notification(RuntimeStatus.streamActive), foregroundType)
+                else startForeground(1, notification(RuntimeStatus.streamActive))
+            } catch (_: RuntimeException) { /* already foreground with this type */ }
+            return START_STICKY
+        }
+        val wantMic = settings.soundEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        var micAllowed = wantMic
         try {
-            if (Build.VERSION.SDK_INT >= 30) startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
-            else startForeground(1, notification)
+            if (Build.VERSION.SDK_INT >= 30) {
+                if (wantMic) {
+                    // Android 14+: the microphone type is only allowed while the app is visible (not after boot).
+                    foregroundType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    try { startForeground(1, notification(false), foregroundType) }
+                    catch (_: RuntimeException) {
+                        micAllowed = false
+                        foregroundType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                        startForeground(1, notification(false), foregroundType)
+                    }
+                } else startForeground(1, notification(false), ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+            } else startForeground(1, notification(false))
         } catch (_: RuntimeException) {
             RuntimeStatus.message = "O Android impediu o início da câmara. Abra a app e inicie manualmente."
             stopSelf(); return START_NOT_STICKY
         }
-        if (started) return START_STICKY
         started = true
         RuntimeStatus.running = true
         RuntimeStatus.frames = 0
-        state = ScreenState(settings.idleSeconds * 1000L, settings.wakePercent / 100.0, settings.keepPercent / 100.0)
+        state = ScreenState(settings.idleSeconds * 1000L, Sensitivity.wakeThreshold(settings.sensitivity), Sensitivity.keepThreshold(settings.sensitivity))
         state.command(true, SystemClock.elapsedRealtime())
         keepOn.start(SystemClock.elapsedRealtime())
         handler.post(tick)
+        startSound(micAllowed)
+        startStream()
         openCamera()
         return START_STICKY
     }
+    private fun cameraName() = if (settings.camera == AppSettings.CAMERA_BACK) "traseira" else "frontal"
+    private fun notification(stream: Boolean) = NotificationCompat.Builder(this, "motion").setSmallIcon(R.drawable.ic_motion)
+        .setContentTitle(if (stream) "Motion Wake ativo · stream RTSP ligado" else "Motion Wake ativo")
+        .setContentText(
+            "Câmara ${cameraName()}: análise local" + (if (RuntimeStatus.soundActive) " e nível de som" else "") +
+                (if (stream) ". Stream RTSP ativo na porta ${RtspProtocol.PORT}." else ". Toque para parar/configurar."))
+        .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, SettingsActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        .setOngoing(true).build()
+    private fun updateNotification() {
+        if (destroyed) return
+        getSystemService(NotificationManager::class.java).notify(1, notification(RuntimeStatus.streamActive))
+    }
+    private fun startSound(allowed: Boolean) {
+        RuntimeStatus.soundActive = false
+        RuntimeStatus.soundDbfs = AudioLevel.SILENCE_DBFS
+        RuntimeStatus.soundMessage = ""
+        if (!settings.soundEnabled) return
+        if (!allowed) { RuntimeStatus.soundMessage = "Microfone indisponível: o Android só o permite depois de abrir a app (por exemplo após reiniciar)."; return }
+        val detector = SoundDetector(settings.soundSensitivity) { level, loud ->
+            RuntimeStatus.soundDbfs = level
+            if (loud) handler.post { onLoudSound() }
+        }
+        if (detector.start()) { sound = detector; RuntimeStatus.soundActive = true; updateNotification() }
+        else RuntimeStatus.soundMessage = "Microfone indisponível ou ocupado; deteção por som desligada."
+    }
+    /** A loud sound counts as motion. */
+    private fun onLoudSound() {
+        if (destroyed || !started || RuntimeStatus.settingsOpen) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastLoudAt != Long.MIN_VALUE && now - lastLoudAt < 1000) return
+        lastLoudAt = now
+        if (keyguard.isKeyguardLocked || (!settings.idleScreenOff && !power.isInteractive)) return
+        action(state.motion(1.0, now))
+        applyDisplayLock()
+        keepOn.tick(now)
+    }
+    private fun startStream() {
+        RuntimeStatus.streamActive = false
+        RuntimeStatus.streamMessage = ""
+        if (!settings.streamEnabled) return
+        val user = settings.streamUser
+        val password = settings.streamPassword
+        if (!StreamCredentials.valid(user, password)) { RuntimeStatus.streamMessage = "Stream recusado: defina utilizador e palavra-passe."; return }
+        if (Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(this, LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+            RuntimeStatus.streamMessage = "Stream recusado: permita o acesso à rede local."; return
+        }
+        val server = RtspServer(RtspAuth(user!!, password!!)) { streamEncoder?.requestKeyFrame() }
+        if (!server.start()) { RuntimeStatus.streamMessage = "Stream indisponível: porta ${RtspProtocol.PORT} ocupada."; return }
+        rtsp = server
+        streamEncoder = StreamEncoder(server, ContextCompat.getMainExecutor(this))
+        RuntimeStatus.streamActive = true
+        RuntimeStatus.streamMessage = "Stream ativo."
+        updateNotification()
+    }
+    private fun stopStream() {
+        streamEncoder?.stop(); streamEncoder = null
+        rtsp?.stop(); rtsp = null
+        RuntimeStatus.streamActive = false
+    }
     private fun openCamera() {
-        RuntimeStatus.message = "A abrir câmara frontal…"
+        RuntimeStatus.message = "A abrir câmara ${cameraName()}…"
+        if (RuntimeStatus.settingsOpen) {
+            // Settings owns the camera for calibration; binding now would take it away. Try again shortly.
+            cameraReady = false
+            RuntimeStatus.message = "Deteção em pausa enquanto as definições estão abertas."
+            handler.postDelayed({ if (!destroyed && started) openCamera() }, 1000)
+            return
+        }
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
             if (destroyed) return@addListener
@@ -143,7 +244,14 @@ class MotionService : LifecycleService() {
                     .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(Size(320, 240), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                 analysis.setAnalyzer(analysisExecutor) { image -> analyze(image) }
-                val camera = p.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                unbindOwn()
+                bound = useCases(analysis, fixedRate = true)
+                val camera = try { p.bindToLifecycle(this, selector(p), *bound) }
+                catch (_: IllegalArgumentException) {
+                    // Some cameras cannot stream at exactly 15 fps with analysis: use the camera's own rate.
+                    bound = useCases(analysis, fixedRate = false)
+                    p.bindToLifecycle(this, selector(p), *bound)
+                }
                 camera.cameraInfo.cameraState.observe(this) { cameraState ->
                     cameraReady = cameraState.type == androidx.camera.core.CameraState.Type.OPEN && cameraState.error == null
                     if (cameraState.error != null) RuntimeStatus.message = "Deteção em pausa: câmara ocupada ou indisponível; retoma automaticamente quando possível."
@@ -151,14 +259,34 @@ class MotionService : LifecycleService() {
                         if (settings.idleScreenOff) "Câmara ativa; movimento acende o ecrã."
                         else "Câmara ativa; movimento e toque retiram o ecrã preto."
                 }
-                RuntimeStatus.message = "A aguardar câmara frontal (pode estar noutra app)."
+                RuntimeStatus.message = "A aguardar câmara ${cameraName()} (pode estar noutra app)."
             } catch (_: Exception) {
                 cameraReady = false
                 RuntimeStatus.message = "Deteção em pausa: câmara indisponível; nova tentativa automática."
-                provider?.unbindAll()
+                unbindOwn()
                 handler.postDelayed({ if (!destroyed && started) openCamera() }, 3000)
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+    /** Analysis, plus a Preview feeding the hardware H.264 encoder when the stream is on (same camera binding). */
+    private fun useCases(analysis: ImageAnalysis, fixedRate: Boolean): Array<UseCase> {
+        val encoder = streamEncoder ?: return arrayOf(analysis)
+        val builder = Preview.Builder().setResolutionSelector(ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(ResolutionStrategy(Size(StreamEncoder.WIDTH, StreamEncoder.HEIGHT), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
+        if (fixedRate) builder.setTargetFrameRate(Range(StreamEncoder.FPS, StreamEncoder.FPS))
+        return arrayOf(analysis, builder.build().also { it.surfaceProvider = encoder.surfaceProvider })
+    }
+    /** Only this service's use cases: settings may hold its own calibration preview at the same time. */
+    private fun unbindOwn() {
+        if (bound.isNotEmpty()) provider?.unbind(*bound)
+        bound = emptyArray()
+    }
+    private fun selector(p: ProcessCameraProvider): CameraSelector {
+        val back = p.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+        val front = p.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+        return if ((settings.camera == AppSettings.CAMERA_BACK && back) || !front) CameraSelector.DEFAULT_BACK_CAMERA
+        else CameraSelector.DEFAULT_FRONT_CAMERA
     }
     private fun analyze(image: ImageProxy) {
         try {
@@ -166,21 +294,14 @@ class MotionService : LifecycleService() {
             if (lastFrameAt != Long.MIN_VALUE && now - lastFrameAt < 1000) return
             if (lastFrameAt != Long.MIN_VALUE && now - lastFrameAt > 5000) detector = MotionDetector()
             lastFrameAt = now
-            val plane = image.planes[0]
-            val buffer = plane.buffer
-            val origin = buffer.position()
-            val frame = ByteArray(32 * 24)
-            for (y in 0 until 24) for (x in 0 until 32) {
-                val row = y * image.height / 24
-                val col = x * image.width / 32
-                frame[y * 32 + x] = buffer.get(origin + row * plane.rowStride + col * plane.pixelStride)
-            }
+            val frame = LumaGrid.sample(image)
             val score = detector.score(frame)
             handler.post {
                 if (destroyed) return@post
                 RuntimeStatus.frames++
                 if (score != null) {
                     RuntimeStatus.score = score
+                    if (RuntimeStatus.settingsOpen) return@post
                     if (keyguard.isKeyguardLocked || (!settings.idleScreenOff && !power.isInteractive)) return@post
                     val result = state.motion(score, now)
                     action(result)
@@ -240,13 +361,20 @@ class MotionService : LifecycleService() {
         destroyed = true
         RuntimeStatus.running = false
         handler.removeCallbacksAndMessages(null)
-        provider?.unbindAll()
+        unbindOwn()
         analysisExecutor.shutdownNow()
+        sound?.stop(); sound = null
+        RuntimeStatus.soundActive = false
+        stopStream()
         try { if (::overlay.isInitialized) overlay.close() }
         finally {
             if (::screenOffTimeout.isInitialized) screenOffTimeout.restoreIfNeeded()
             if (::keepOn.isInitialized) keepOn.stop()
         }
         super.onDestroy()
+    }
+
+    companion object {
+        const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
     }
 }

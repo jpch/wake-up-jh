@@ -2,162 +2,402 @@ package app.wakeupjh
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.provider.Settings
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
-import android.text.InputType
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.text.InputType
+import android.util.Size
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.*
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCase
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import java.util.concurrent.Executors
 
-class SettingsActivity : Activity() {
+/**
+ * Preferences-style list: each row has a title and a grey line with the current value, and opens
+ * a dialog on tap. The calibration preview lives only here, never over other apps.
+ */
+class SettingsActivity : Activity(), LifecycleOwner {
+    private val registry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = registry
     private lateinit var settings: AppSettings
-    private lateinit var contentLayout: LinearLayout
-    private lateinit var enabled: Switch
-    private lateinit var timeout: EditText
-    private lateinit var wake: EditText
-    private lateinit var keep: EditText
-    private lateinit var status: TextView
-    private lateinit var overlayStatus: TextView
-    private lateinit var writeStatus: TextView
-    private lateinit var permissionsLayout: LinearLayout
-    private lateinit var blackMode: RadioButton
-    private lateinit var offMode: RadioButton
     private lateinit var keyguard: KeyguardManager
+    private lateinit var contentLayout: LinearLayout
+    private lateinit var status: TextView
+    private lateinit var previewView: PreviewView
+    private lateinit var liveMotion: TextView
+    private val refreshers = mutableListOf<() -> Unit>()
     private val handler = Handler(Looper.getMainLooper())
+    private val calibrationExecutor = Executors.newSingleThreadExecutor()
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var calibration: Array<UseCase> = emptyArray()
+    @Volatile private var calibrationScore: Double? = null
+    private var calibrationDetector = MotionDetector()
+    private var lastCalibrationAt = 0L
+    /** This tablet's LAN address for the URL shown; read on resume, never stored. */
+    private var tabletAddress: String? = null
     private val refresh = object : Runnable {
         override fun run() {
-            refreshPermissionStatus()
-            status.text = "${if (RuntimeStatus.running) "Em execução" else "Parado"}\n" +
-                "${RuntimeStatus.message}\nFrames: ${RuntimeStatus.frames} · Movimento: ${"%.1f".format(RuntimeStatus.score * 100)}%"
-            handler.postDelayed(this, 1000)
+            status.text = "${if (RuntimeStatus.running) "Em execução" else "Parado"} · ${RuntimeStatus.message}"
+            val score = calibrationScore
+            liveMotion.text = if (score == null) "Pré-visualização inativa (conceda a câmara)." else
+                "Movimento agora: ${"%.1f".format(score * 100)}% · acende a partir de ${"%.1f".format(Sensitivity.wakeThreshold(settings.sensitivity) * 100)}%" +
+                    if (score >= Sensitivity.wakeThreshold(settings.sensitivity)) " · ACENDERIA" else ""
+            refreshers.forEach { it() }
+            handler.postDelayed(this, 500)
         }
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         settings = AppSettings(this)
         settings.purgeRemovedBrokerSettings()
+        settings.migrateLegacyThresholds()
         keyguard = getSystemService(KeyguardManager::class.java)
-        contentLayout = LinearLayout(this).apply { filterTouchesWhenObscured = true; orientation = LinearLayout.VERTICAL; setPadding(24, 48, 24, 32) }
-        setContentView(ScrollView(this).apply { addView(contentLayout) })
+        contentLayout = LinearLayout(this).apply { filterTouchesWhenObscured = true; orientation = LinearLayout.VERTICAL; setPadding(0, dp(24), 0, dp(32)) }
+        setContentView(ScrollView(this).apply { filterTouchesWhenObscured = true; addView(contentLayout) })
         LegacyAdminCleanup.run(this, settings)
-        text("Motion Wake · 0.1.6", 24f)
-        text("Análise local da câmara frontal, sem gravar imagens nem enviar dados. Sem movimento, o ecrã pode ficar preto (como até agora) ou mesmo desligado. Não bloqueia nem abre outra app.")
-        text("Permissões", 18f)
-        permissionsLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, 8)
+        text("Motion Wake · 0.1.7", 24f, Color.BLACK)
+        text("Análise local da câmara (e, se ativado, do nível de som), sem gravar imagens nem áudio. Sem movimento, o ecrã fica preto ou desligado. Não bloqueia nem abre outra app.", 14f)
+        status = text("", 14f)
+
+        section("Permissões")
+        row("Mostrar sobre outras apps", { if (Settings.canDrawOverlays(this)) "Permitido" else "Por autorizar · necessário para o ecrã preto" }) { ManualPermissions.overlay(this) }
+        row("Modificar definições do sistema", { if (Settings.System.canWrite(this)) "Permitido" else "Por autorizar · necessário para o ecrã desligado" }) { ManualPermissions.writeSettings(this) }
+        row("Câmara e notificações", { if (granted(Manifest.permission.CAMERA)) "Câmara permitida" else "Por autorizar" }) { requestRuntimePermissions() }
+        row("Microfone", { if (granted(Manifest.permission.RECORD_AUDIO)) "Permitido" else "Por autorizar · só para a deteção por som" }) { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2) }
+        if (Build.VERSION.SDK_INT >= 37) row("Rede local", { if (granted(MotionService.LOCAL_NETWORK)) "Permitido" else "Por autorizar · só para o stream RTSP" }) { requestPermissions(arrayOf(MotionService.LOCAL_NETWORK), 3) }
+        row("Bateria: Sem restrições", { "Abre a ficha Android: Bateria > Sem restrições, se disponível" }) { ManualPermissions.battery(this) }
+        row("Definições da app", { "Abre a ficha Android da Motion Wake" }) { ManualPermissions.details(this) }
+        if (Build.VERSION.SDK_INT >= 33) note("Se o Android negar: Definições > Apps > Motion Wake > ⋮ > Permitir definições restritas (se disponível). Só o utilizador pode autorizar.")
+
+        section("Deteção por câmara")
+        switchRow("Ativar deteção", { if (RuntimeStatus.running) "Em execução" else "Parada" }, { settings.enabled }) { setDetection(it) }
+        row("Câmara", { if (settings.camera == AppSettings.CAMERA_BACK) "Traseira" else "Frontal" }) { chooseCamera() }
+        row("Sensibilidade", { sensitivitySummary(settings.sensitivity) }) {
+            slider("Sensibilidade da câmara", settings.sensitivity, ::sensitivitySummary) { settings.sensitivity = it; applyChanges() }
         }
-        contentLayout.addView(permissionsLayout)
-        overlayStatus = permissionStatus()
-        permissionButton("Permitir Mostrar sobre outras apps") { ManualPermissions.overlay(this) }
-        permissionButton("Abrir definições da app") { ManualPermissions.details(this) }
-        permissionButton("Bateria: configurar Sem restrições") { ManualPermissions.battery(this) }
-        permissionButton("Permitir câmara e notificações") { requestRuntimePermissions() }
-        writeStatus = permissionStatus()
-        permissionButton("Permitir modificar definições do sistema") { ManualPermissions.writeSettings(this) }
-        if (Build.VERSION.SDK_INT >= 33) text("Se o Android negar: Definições > Apps > Motion Wake > ⋮ > Permitir definições restritas (se disponível). Só o utilizador pode autorizar.", 14f)
-        text("Na ficha Android, abra Bateria e escolha Sem restrições, se disponível. O caminho varia com o fabricante. Câmara e ecrã ligados consomem energia.", 14f)
-        text("Repouso sem movimento", 18f)
-        val modes = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL; setPadding(0, 4, 0, 4) }
-        blackMode = RadioButton(this).apply { text = "Ecrã preto (como agora)"; id = View.generateViewId() }
-        offMode = RadioButton(this).apply { text = "Ecrã desligado"; id = View.generateViewId() }
-        modes.addView(blackMode)
-        modes.addView(offMode)
-        modes.check(if (settings.idleScreenOff) offMode.id else blackMode.id)
-        contentLayout.addView(modes)
-        text("O ecrã preto mantém o ecrã ligado, com uma camada preta e brilho mínimo. O ecrã desligado apaga mesmo o ecrã, encurtando o tempo até apagar nas definições do sistema e restaurando-o ao acordar. Se Mostrar sobre outras apps estiver permitido, também tapa a app aberta com preto, para que um vídeo ou stream de câmara deixe de impedir o ecrã de apagar. Serve para tablets sem bloqueio de ecrã. Não usa administrador do dispositivo.", 14f)
-        text("Com o ecrã preto, o Android pode manter barras, gestos e indicadores de privacidade por cima; a app não contorna estas proteções.", 14f)
-        status = text("")
-        enabled = toggle("Ativar deteção", settings.enabled)
-        timeout = field("Segundos sem movimento (5–3600)", settings.idleSeconds.toString(), true)
-        text("Sensibilidade: percentagem de píxeis alterados; menor = mais sensível. O limiar de manter ligado deve ser ≤ ao de acender.")
-        wake = field("Acender: % de píxeis (1–100)", settings.wakePercent.toString(), true)
-        keep = field("Manter ligado: % de píxeis (1–100)", settings.keepPercent.toString(), true)
-        button("Guardar e aplicar") { save() }
-        button("Parar já") {
-            settings.enabled = false; enabled.isChecked = false
+        previewView = PreviewView(this).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE // Drawn in this secure window.
+            scaleType = PreviewView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+        }
+        contentLayout.addView(previewView, LinearLayout.LayoutParams(dp(240), dp(180)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(4) })
+        liveMotion = text("", 14f)
+        note("Pré-visualização só para calibrar, apenas neste ecrã. Enquanto as definições estão abertas, a deteção em segundo plano e a imagem do stream ficam em pausa.")
+        row("Parar já", { "Desliga a deteção e liberta câmara, microfone e rede" }) {
+            settings.enabled = false
             stopService(Intent(this, MotionService::class.java))
         }
-        text("Depois de iniciar, volte à app que pretende mostrar. As definições não abrem essa app automaticamente. Num Android recente, poderá ter de iniciar manualmente após reiniciar o tablet.")
+
+        section("Deteção por som")
+        switchRow("Ativar deteção por som", { soundSummary() }, { settings.soundEnabled }) { on ->
+            if (on && !granted(Manifest.permission.RECORD_AUDIO)) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+            settings.soundEnabled = on; applyChanges()
+        }
+        row("Sensibilidade do som", { soundSensitivitySummary(settings.soundSensitivity) }) {
+            slider("Sensibilidade do som", settings.soundSensitivity, ::soundSensitivitySummary) { settings.soundSensitivity = it; applyChanges() }
+        }
+        note("Um som forte conta como movimento. Só o nível (dBFS) é calculado em memória: nunca grava, guarda nem envia áudio. Depois de reiniciar o tablet, o microfone só funciona após abrir a app (regra do Android 14+).")
+
+        section("Ecrã")
+        row("Repouso sem movimento", { if (settings.idleScreenOff) "Ecrã desligado" else "Ecrã preto" }) { chooseIdleMode() }
+        row("Segundos sem movimento", { "${settings.idleSeconds} s" }) {
+            input("Segundos sem movimento (5–3600)", settings.idleSeconds.toString(), number = true, password = false) { value ->
+                val idle = value.toIntOrNull()
+                if (idle == null || idle !in 5..3600) "Indique um valor entre 5 e 3600." else { settings.idleSeconds = idle; applyChanges(); null }
+            }
+        }
+        note("O ecrã preto mantém o ecrã ligado, com uma camada preta e brilho mínimo. O ecrã desligado apaga mesmo o ecrã, encurtando o tempo até apagar nas definições do sistema e restaurando-o ao acordar; se Mostrar sobre outras apps estiver permitido, também tapa a app aberta. Serve para tablets sem bloqueio de ecrã. Não usa administrador do dispositivo. O Android pode manter barras, gestos e indicadores de privacidade por cima.")
+
+        section("Stream para o Home Assistant")
+        switchRow("Ativar stream RTSP", { streamSummary() }, { settings.streamEnabled }) { setStream(it) }
+        row("Utilizador", { settings.streamUser ?: "Não definido" }) {
+            input("Utilizador (letras, números, . _ ~ -)", settings.streamUser ?: "", number = false, password = false) { value ->
+                if (!StreamCredentials.validUser(value)) "1 a 32 caracteres: letras, números, . _ ~ -" else { settings.streamUser = value; applyChanges(); null }
+            }
+        }
+        row("Palavra-passe", { if (settings.streamPassword == null) "Não definida" else StreamCredentials.MASK }) {
+            input("Palavra-passe (8–64: letras, números, . _ ~ -)", "", number = false, password = true) { value ->
+                if (!StreamCredentials.validPassword(value)) "8 a 64 caracteres: letras, números, . _ ~ -" else { settings.streamPassword = value; applyChanges(); null }
+            }
+        }
+        row("Endereço", { StreamCredentials.maskedUrl(settings.streamUser, tabletAddress ?: "TABLET_IP", RtspProtocol.PORT, RtspProtocol.PATH) }) { }
+        note("H.264 1280×720 a 15 fps, porta ${RtspProtocol.PORT}, caminho ${RtspProtocol.PATH}. Só aceita clientes da rede local (endereços privados); autenticação Digest obrigatória. O vídeo não é cifrado: use só numa rede de confiança. Com o stream ligado, a câmara transmite mesmo com o ecrã apagado.\n\ngo2rtc:\nstreams:\n  tablet: rtsp://user:pass@TABLET_IP:${RtspProtocol.PORT}${RtspProtocol.PATH}")
+        note("Depois de iniciar, volte à app que pretende mostrar. As definições não abrem essa app automaticamente. Num Android recente, poderá ter de iniciar manualmente após reiniciar o tablet.")
     }
-    private fun text(value: String, size: Float = 16f): TextView = TextView(this).apply { text = value; textSize = size; setPadding(0, 12, 0, 12); contentLayout.addView(this) }
-    private fun permissionStatus(): TextView = TextView(this).apply {
-        textSize = 15f
-        setPadding(0, 6, 0, 2)
-        permissionsLayout.addView(this)
+
+    private fun dp(value: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+    private fun granted(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+    private fun error(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    private fun text(value: String, size: Float = 16f, color: Int = Color.DKGRAY): TextView = TextView(this).apply {
+        text = value; textSize = size; setTextColor(color); setPadding(dp(16), dp(6), dp(16), dp(6)); contentLayout.addView(this)
     }
-    private fun permissionButton(label: String, action: () -> Unit): Button = Button(this).apply {
-        text = label
-        setOnClickListener { action() }
-        setPadding(16, 8, 16, 8)
-        minimumHeight = 0
-        val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        params.topMargin = 2
-        params.bottomMargin = 2
-        layoutParams = params
-        permissionsLayout.addView(this)
+    private fun note(value: String) = text(value, 13f, Color.GRAY)
+    private fun section(title: String) = TextView(this).apply {
+        text = title; textSize = 14f; setTypeface(typeface, Typeface.BOLD); setTextColor(Color.rgb(0, 105, 92))
+        setPadding(dp(16), dp(20), dp(16), dp(4)); contentLayout.addView(this)
     }
-    private fun field(label: String, value: String, number: Boolean = false): EditText {
-        text(label)
-        return EditText(this).apply {
-            setText(value); isSingleLine = true
-            inputType = if (number) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT
-            isSaveEnabled = false
-            contentLayout.addView(this)
+    private fun rowContainer(onClick: () -> Unit): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+        val attrs = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
+        background = attrs.getDrawable(0); attrs.recycle()
+        isClickable = true
+        setOnClickListener { onClick() }
+        contentLayout.addView(this)
+    }
+    private fun labels(parent: LinearLayout, title: String, summary: () -> String) {
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(TextView(this).apply { text = title; textSize = 17f; setTextColor(Color.BLACK) })
+        val grey = TextView(this).apply { textSize = 14f; setTextColor(Color.GRAY) }
+        column.addView(grey)
+        refreshers += { grey.text = summary() }
+        grey.text = summary()
+        parent.addView(column, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    }
+    private fun row(title: String, summary: () -> String, onClick: () -> Unit) { labels(rowContainer(onClick), title, summary) }
+    private fun switchRow(title: String, summary: () -> String, checked: () -> Boolean, onToggle: (Boolean) -> Unit) {
+        lateinit var toggle: Switch
+        val container = rowContainer { onToggle(!checked()); toggle.isChecked = checked() }
+        labels(container, title, summary)
+        toggle = Switch(this).apply { isChecked = checked(); isClickable = false; isFocusable = false }
+        container.addView(toggle)
+        refreshers += { if (toggle.isChecked != checked()) toggle.isChecked = checked() }
+    }
+
+    /** Dialog windows are separate windows: they need their own FLAG_SECURE. */
+    private fun show(dialog: AlertDialog): AlertDialog {
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+        return dialog
+    }
+    private fun slider(title: String, value: Int, label: (Int) -> String, onOk: (Int) -> Unit) {
+        val caption = TextView(this).apply { textSize = 15f; setPadding(dp(24), dp(8), dp(24), 0); text = label(value) }
+        val bar = SeekBar(this).apply {
+            max = 100; progress = value; filterTouchesWhenObscured = true; setPadding(dp(24), dp(16), dp(24), dp(8))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) { caption.text = label(progress) }
+                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
+            })
+        }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(caption); addView(bar) }
+        show(AlertDialog.Builder(this).setTitle(title).setView(body)
+            .setPositiveButton("OK") { _, _ -> onOk(bar.progress) }.setNegativeButton("Cancelar", null).create())
+    }
+    private fun choice(title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+        show(AlertDialog.Builder(this).setTitle(title)
+            .setSingleChoiceItems(options.toTypedArray(), selected) { dialog, which -> dialog.dismiss(); onPick(which) }
+            .setNegativeButton("Cancelar", null).create())
+    }
+    /** [onOk] returns an error message to keep the dialog open, or null when accepted. */
+    private fun input(title: String, value: String, number: Boolean, password: Boolean, onOk: (String) -> String?) {
+        val field = EditText(this).apply {
+            setText(value); isSingleLine = true; isSaveEnabled = false; filterTouchesWhenObscured = true
+            inputType = when {
+                number -> InputType.TYPE_CLASS_NUMBER
+                password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            }
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        val body = LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)) }
+        val dialog = show(AlertDialog.Builder(this).setTitle(title).setView(body)
+            .setPositiveButton("OK", null).setNegativeButton("Cancelar", null).create())
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val problem = onOk(field.text.toString())
+            if (problem == null) { field.setText(""); dialog.dismiss() } else field.error = problem
         }
     }
-    private fun toggle(label: String, value: Boolean): Switch = Switch(this).apply { text = label; isChecked = value; setPadding(0, 16, 0, 16); contentLayout.addView(this) }
-    private fun button(label: String, action: () -> Unit): Button = Button(this).apply { text = label; setOnClickListener { action() }; contentLayout.addView(this) }
-    private fun refreshPermissionStatus() {
-        overlayStatus.text = if (Settings.canDrawOverlays(this)) "Mostrar sobre outras apps: permitido" else "Mostrar sobre outras apps: por autorizar"
-        writeStatus.text = if (Settings.System.canWrite(this)) "Modificar definições do sistema: permitido" else "Modificar definições do sistema: por autorizar"
+
+    private fun sensitivitySummary(value: Int) =
+        "$value · acende com ${"%.1f".format(Sensitivity.wakeThreshold(value) * 100)}% da imagem alterada, mantém com ${"%.1f".format(Sensitivity.keepThreshold(value) * 100)}%"
+    private fun soundSensitivitySummary(value: Int) = "$value · reage a partir de ${"%.0f".format(AudioLevel.thresholdDbfs(value))} dBFS"
+    private fun soundSummary(): String = when {
+        !settings.soundEnabled -> "Desligada"
+        RuntimeStatus.soundActive -> "Nível atual: ${"%.0f".format(RuntimeStatus.soundDbfs)} dBFS"
+        RuntimeStatus.soundMessage.isNotEmpty() -> RuntimeStatus.soundMessage
+        else -> "Ligada · ativa quando a deteção estiver em execução"
     }
+    private fun streamSummary(): String = when {
+        !settings.streamEnabled -> "Desligado"
+        RuntimeStatus.streamMessage.isNotEmpty() -> RuntimeStatus.streamMessage
+        else -> "Ligado · ativo quando a deteção estiver em execução"
+    }
+
+    private fun refreshPermissionStatus() = refreshers.forEach { it() }
     private fun requestRuntimePermissions() {
         val permissions = mutableListOf(Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         requestPermissions(permissions.toTypedArray(), 1)
     }
-    private fun save() {
-        val idle = timeout.text.toString().toIntOrNull()
-        val w = wake.text.toString().toIntOrNull()
-        val k = keep.text.toString().toIntOrNull()
-        fun error(message: String) { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
-        if (idle == null || idle !in 5..3600 || w == null || w !in 1..100 || k == null || k !in 1..w) { error("Valide tempo e sensibilidades (manter ≤ acender)."); return }
-        if (enabled.isChecked && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestRuntimePermissions(); error("Conceda a câmara e volte a guardar."); return }
-        if (!LegacyAdminCleanup.run(this, settings)) { error("Migração da administração pendente; volte a abrir a app."); return }
-        val screenOff = offMode.isChecked
-        if (enabled.isChecked && screenOff) {
-            if (keyguard.isKeyguardSecure) { error("O ecrã desligado só funciona com o bloqueio de ecrã em Nenhum."); return }
-            if (!Settings.System.canWrite(this)) { error("Permita primeiro modificar definições do sistema."); return }
-        }
-        if (enabled.isChecked && !screenOff && !Settings.canDrawOverlays(this)) { error("Permita primeiro Mostrar sobre outras apps."); return }
-        // Stop fully before allowing a new configuration; a restart is queued after onDestroy.
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refreshPermissionStatus()
+        if (requestCode == 1) startCalibration()
+        if (requestCode == 2 || requestCode == 3) applyChanges()
+    }
+
+    /** Why detection cannot start, or null. */
+    private fun startProblem(): String? {
+        if (!granted(Manifest.permission.CAMERA)) { requestRuntimePermissions(); return "Conceda a câmara e volte a ativar." }
+        if (!LegacyAdminCleanup.run(this, settings)) return "Migração da administração pendente; volte a abrir a app."
+        if (settings.idleScreenOff) {
+            if (keyguard.isKeyguardSecure) return "O ecrã desligado só funciona com o bloqueio de ecrã em Nenhum."
+            if (!Settings.System.canWrite(this)) return "Permita primeiro modificar definições do sistema."
+        } else if (!Settings.canDrawOverlays(this)) return "Permita primeiro Mostrar sobre outras apps."
+        return null
+    }
+    private fun setDetection(on: Boolean) {
+        if (on) { startProblem()?.let { error(it); return } }
+        settings.enabled = on
+        if (on) restartService() else stopService(Intent(this, MotionService::class.java))
+    }
+    /** Settings apply immediately; a running service restarts with them. */
+    private fun applyChanges() {
+        refreshPermissionStatus()
+        if (!settings.enabled) return
+        startProblem()?.let { error(it); return }
+        restartService()
+    }
+    private fun restartService() {
+        // Stop fully before a new configuration; the restart is queued after onDestroy.
         stopService(Intent(this, MotionService::class.java))
-        settings.idleSeconds = idle; settings.wakePercent = w; settings.keepPercent = k
-        settings.idleScreenOff = screenOff
-        settings.enabled = enabled.isChecked
-        if (settings.enabled) {
-            handler.post { try { ContextCompat.startForegroundService(this, Intent(this, MotionService::class.java)) }
-                catch (_: RuntimeException) {
-                    settings.enabled = false; enabled.isChecked = false
-                    error("O Android bloqueou o início. Tente novamente com a app aberta.")
-                } }
+        handler.post {
+            try { ContextCompat.startForegroundService(this, Intent(this, MotionService::class.java)) }
+            catch (_: RuntimeException) { settings.enabled = false; error("O Android bloqueou o início. Tente novamente com a app aberta.") }
         }
-        Toast.makeText(this, "Definições guardadas", Toast.LENGTH_SHORT).show()
+    }
+    private fun setStream(on: Boolean) {
+        if (on) {
+            if (!StreamCredentials.valid(settings.streamUser, settings.streamPassword)) { error("Defina primeiro utilizador e palavra-passe."); return }
+            if (Build.VERSION.SDK_INT >= 37 && !granted(MotionService.LOCAL_NETWORK)) requestPermissions(arrayOf(MotionService.LOCAL_NETWORK), 3)
+        }
+        settings.streamEnabled = on
+        applyChanges()
+    }
+    private fun chooseIdleMode() {
+        choice("Repouso sem movimento", listOf("Ecrã preto (predefinição)", "Ecrã desligado"), if (settings.idleScreenOff) 1 else 0) { which ->
+            val screenOff = which == 1
+            if (screenOff && keyguard.isKeyguardSecure) { error("O ecrã desligado só funciona com o bloqueio de ecrã em Nenhum."); return@choice }
+            settings.idleScreenOff = screenOff
+            applyChanges()
+        }
+    }
+    private fun chooseCamera() {
+        val provider = cameraProvider
+        val options = mutableListOf<Pair<String, String>>()
+        if (provider == null || provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) options += AppSettings.CAMERA_FRONT to "Frontal"
+        if (provider != null && provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) options += AppSettings.CAMERA_BACK to "Traseira"
+        if (provider == null) { error("Conceda a câmara para ver as câmaras disponíveis."); return }
+        choice("Câmara", options.map { it.second }, options.indexOfFirst { it.first == settings.camera }) { which ->
+            settings.camera = options[which].first
+            startCalibration()
+            applyChanges()
+        }
+    }
+
+    private fun startCalibration() {
+        if (!granted(Manifest.permission.CAMERA) || !registry.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            if (!registry.currentState.isAtLeast(Lifecycle.State.STARTED)) return@addListener
+            try {
+                val provider = future.get()
+                cameraProvider = provider
+                stopCalibration()
+                val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
+                val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(Size(320, 240), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+                calibrationDetector = MotionDetector()
+                analysis.setAnalyzer(calibrationExecutor) { image ->
+                    try {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastCalibrationAt >= 300) {
+                            lastCalibrationAt = now
+                            calibrationDetector.score(LumaGrid.sample(image))?.let { calibrationScore = it }
+                        }
+                    } catch (_: RuntimeException) { } finally { image.close() }
+                }
+                val back = provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+                val front = provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+                val selector = if ((settings.camera == AppSettings.CAMERA_BACK && back) || !front) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+                calibration = arrayOf(preview, analysis)
+                provider.bindToLifecycle(this, selector, *calibration)
+            } catch (_: Exception) {
+                calibrationScore = null
+                stopCalibration()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+    private fun stopCalibration() {
+        if (calibration.isNotEmpty()) cameraProvider?.unbind(*calibration)
+        calibration = emptyArray()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        RuntimeStatus.settingsOpen = true
+        registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        startCalibration()
     }
     override fun onResume() {
         super.onResume()
+        registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        tabletAddress = RtspServer.localAddresses().firstOrNull()
         refreshPermissionStatus()
         LegacyAdminCleanup.run(this, settings)
         handler.post(refresh)
     }
-    override fun onPause() { handler.removeCallbacks(refresh); super.onPause() }
+    override fun onPause() {
+        handler.removeCallbacks(refresh)
+        registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        super.onPause()
+    }
+    override fun onStop() {
+        stopCalibration()
+        calibrationScore = null
+        registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        RuntimeStatus.settingsOpen = false
+        super.onStop()
+    }
+    override fun onDestroy() {
+        registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        calibrationExecutor.shutdownNow()
+        super.onDestroy()
+    }
 }
