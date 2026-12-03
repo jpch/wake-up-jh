@@ -28,15 +28,33 @@ def verify_metadata(signature_output, badging_output, expected_fingerprint, tag)
     return expected
 
 
+# Code that must not ship: RootEncoder's client sockets and microphone capture (the app opens no outgoing
+# streaming connection and records audio only through its own AudioRecord detector).
+FORBIDDEN_CLASS_PATTERNS = (r"^Lcom/pedro/common/socket/", r"MicrophoneManager", r"^Lio/ktor/")
+
+
+def verify_dex(dexdump_output):
+    descriptors = re.findall(r"^\s*Class descriptor\s*:\s*'([^']+)'", dexdump_output, re.MULTILINE)
+    if len(descriptors) < 100:
+        raise ValueError("Release dex inspection found too few classes; refusing to trust it.")
+    bad = sorted({d for d in descriptors for pattern in FORBIDDEN_CLASS_PATTERNS if re.search(pattern, d)})
+    if bad:
+        raise ValueError("Release APK contains code that must be shrunk away: " + ", ".join(bad[:5]))
+    return len(descriptors)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("apk"); parser.add_argument("tag")
     parser.add_argument("--apksigner", required=True); parser.add_argument("--aapt", required=True)
     parser.add_argument("--fingerprint", default="signing/release-cert-sha256.txt")
+    parser.add_argument("--dexdump", help="dexdump binary; when given, the APK's classes are checked for forbidden code")
     args = parser.parse_args()
     signature = subprocess.check_output([args.apksigner, "verify", "--verbose", "--print-certs", args.apk], text=True)
     badging = subprocess.check_output([args.aapt, "dump", "badging", args.apk], text=True)
     fingerprint = verify_metadata(signature, badging, Path(args.fingerprint).read_text(), args.tag)
+    if args.dexdump:
+        print("Release dex checked: %d classes, no forbidden code." % verify_dex(subprocess.check_output([args.dexdump, args.apk]).decode("utf-8", "replace")))
     print("Release APK verified: fixed SHA-256 certificate " + fingerprint + "; non-debuggable; package/version match.")
 
 

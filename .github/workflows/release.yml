@@ -45,7 +45,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          python3 scripts/verify_release_apk.py app/build/outputs/apk/release/app-release.apk "$TAG" --apksigner "$ANDROID_HOME/build-tools/37.0.0/apksigner" --aapt "$ANDROID_HOME/build-tools/37.0.0/aapt"
+          python3 scripts/verify_release_apk.py app/build/outputs/apk/release/app-release.apk "$TAG" --apksigner "$ANDROID_HOME/build-tools/37.0.0/apksigner" --aapt "$ANDROID_HOME/build-tools/37.0.0/aapt" --dexdump "$ANDROID_HOME/build-tools/37.0.0/dexdump"
       - name: Publish APK
         env:
           GH_TOKEN: ${{ github.token }}
