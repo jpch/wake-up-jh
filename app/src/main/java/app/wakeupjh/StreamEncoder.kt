@@ -9,14 +9,15 @@ import com.pedro.encoder.video.GetVideoData
 import com.pedro.encoder.video.VideoEncoder
 import java.nio.ByteBuffer
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Hardware H.264 (MediaCodec via RootEncoder's VideoEncoder, surface input) fed by a CameraX
  * Preview use case on the same camera binding as motion analysis. Output goes only to [RtspServer].
+ * A new encoder (camera rebound after settings) restarts its clock at zero; [RtspServer] keeps RTP time monotonic.
  */
 class StreamEncoder(private val server: RtspServer, private val executor: Executor) : GetVideoData {
-    private val lock = Any()
-    private var encoder: VideoEncoder? = null
+    private val encoder = AtomicReference<VideoEncoder?>()
 
     val surfaceProvider = Preview.SurfaceProvider { request -> provide(request) }
 
@@ -29,17 +30,18 @@ class StreamEncoder(private val server: RtspServer, private val executor: Execut
         } catch (_: RuntimeException) { false }
         val surface = next.inputSurface
         if (!prepared || surface == null) { request.willNotProvideSurface(); return }
-        synchronized(lock) { encoder?.stop(); encoder = next }
+        encoder.getAndSet(next)?.stop() // Stopping a codec can block: never under a lock.
         next.start()
         request.provideSurface(surface, executor) {
-            synchronized(lock) { if (encoder === next) encoder = null }
+            encoder.compareAndSet(next, null)
             next.stop()
         }
     }
 
-    fun requestKeyFrame() { synchronized(lock) { encoder?.takeIf { it.isRunning }?.requestKeyframe() } }
+    /** Asked from RTSP threads; the codec call runs on [executor]. */
+    fun requestKeyFrame() { executor.execute { encoder.get()?.takeIf { it.isRunning }?.requestKeyframe() } }
 
-    fun stop() { synchronized(lock) { encoder?.stop(); encoder = null } }
+    fun stop() { encoder.getAndSet(null)?.stop() }
 
     override fun onVideoInfo(sps: ByteBuffer, pps: ByteBuffer?, vps: ByteBuffer?) {
         if (pps == null) return

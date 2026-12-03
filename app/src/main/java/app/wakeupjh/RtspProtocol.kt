@@ -14,9 +14,13 @@ object RtspProtocol {
         fun header(name: String): String? = headers[name.lowercase()]
     }
 
+    /** Printable ASCII and tab only: a lone CR, NUL, other control or non-ASCII character makes the request invalid. */
+    fun cleanText(text: String): Boolean = text.all { it == '\t' || it in ' '..'~' }
+
     /** Parses a request head (without the blank line). Returns null when malformed. */
     fun parse(head: String): Request? {
         val lines = head.split("\r\n", "\n")
+        if (!lines.all(::cleanText)) return null
         val parts = lines.firstOrNull()?.split(' ') ?: return null
         if (parts.size != 3 || parts[2] != "RTSP/1.0" || parts[0].isEmpty() || !parts[0].all { it in 'A'..'Z' || it == '_' }) return null
         val headers = HashMap<String, String>()
@@ -49,17 +53,42 @@ object RtspProtocol {
         else -> false
     }
 
-    fun isTrackUri(uri: String) = path(uri)?.trimEnd('/') == "$PATH/trackID=0"
+    /**
+     * Request-URI equality for Digest (RFC 2617: the uri parameter must be the Request-URI):
+     * scheme and authority compared case-insensitively, path exactly, trailing slashes and query ignored.
+     */
+    fun sameUri(a: String, b: String): Boolean = normalize(a)?.let { it == normalize(b) } ?: false
 
-    /** "RTP/AVP/TCP;unicast;interleaved=0-1" → 0; null when not TCP interleaved (UDP is refused). */
+    private fun normalize(uri: String): String? {
+        val query = uri.substringBefore('?')
+        if (query.startsWith("/")) return query.trimEnd('/')
+        if (!query.regionMatches(0, "rtsp://", 0, 7, ignoreCase = true)) return null
+        val slash = query.indexOf('/', 7)
+        val authority = (if (slash < 0) query.substring(7) else query.substring(7, slash)).lowercase()
+        val path = if (slash < 0) "" else query.substring(slash).trimEnd('/')
+        return "rtsp://$authority$path"
+    }
+
+    /** Content-Base from server-side values only; never from client text. */
+    fun contentBase(host: String, port: Int): String {
+        val clean = host.substringBefore('%')
+        return "rtsp://${if (clean.contains(':')) "[$clean]" else clean}:$port$PATH/"
+    }
+
+    /**
+     * "RTP/AVP/TCP;unicast;interleaved=0-1" → 0. Every comma-separated transport option is scanned and the
+     * first TCP-interleaved one wins; null when there is none (UDP is refused).
+     */
     fun interleavedChannel(transport: String?): Int? {
         if (transport == null) return null
-        val first = transport.split(',').first()
-        val params = first.split(';').map { it.trim() }
-        if (!params.first().equals("RTP/AVP/TCP", ignoreCase = true)) return null
-        val interleaved = params.firstOrNull { it.startsWith("interleaved=", ignoreCase = true) } ?: return 0
-        val channel = interleaved.substringAfter('=').substringBefore('-').toIntOrNull() ?: return null
-        return channel.takeIf { it in 0..254 && it % 2 == 0 }
+        for (option in transport.split(',')) {
+            val params = option.split(';').map { it.trim() }
+            if (!params.first().equals("RTP/AVP/TCP", ignoreCase = true)) continue
+            val interleaved = params.firstOrNull { it.startsWith("interleaved=", ignoreCase = true) } ?: return 0
+            val channel = interleaved.substringAfter('=').substringBefore('-').toIntOrNull() ?: continue
+            if (channel in 0..254 && channel % 2 == 0) return channel
+        }
+        return null
     }
 
     fun response(code: Int, reason: String, cseq: String?, extra: List<String> = emptyList(), body: String = ""): ByteArray {

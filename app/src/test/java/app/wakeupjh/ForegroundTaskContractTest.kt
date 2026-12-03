@@ -100,8 +100,16 @@ class ForegroundTaskContractTest {
         assertTrue(server.contains("ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(port), BACKLOG) }"))
         // The peer allow-list runs before any byte is read.
         val accept = server.substringAfter("private fun acceptLoop(").substringBefore("private inner class Client")
-        assertTrue(accept.contains("if (!LanAddress.isAllowed(socket.inetAddress?.address) || clients.size >= MAX_CLIENTS)"))
+        assertTrue(accept.contains("if (!admit(socket)) { closeQuietly(socket); continue }"))
         assertFalse(accept.contains("getInputStream"))
+        val admit = server.substringAfter("private fun admit(").substringBefore("private fun reaperLoop")
+        assertTrue(admit.contains("LanAddress.isAllowed(peer.address, policy.allowLoopback)"))
+        assertTrue(admit.contains("policy.localAddressAllowed(socket.localAddress)")); assertTrue(admit.contains("throttle.blocked(key)"))
+        assertFalse(admit.contains("getInputStream")); assertFalse(admit.contains("getOutputStream"))
+        // Production policy: no loopback, Wi-Fi/Ethernet interfaces only; pre-auth deadline enforced regardless of activity.
+        assertTrue(server.contains("val allowLoopback: Boolean = false"))
+        assertTrue(server.contains("if (!playing && now - acceptedAt > limits.preAuthDeadlineMs) {"))
+        assertTrue(server.contains("if (!playing) return null")) // '$' frames refused before PLAY
         // Every method but OPTIONS is authenticated; UDP transport is refused.
         val handle = server.substringAfter("private fun handle(").substringBefore("fun offer(")
         assertTrue(handle.indexOf("auth.verify(") < handle.indexOf("when (request.method)"))
@@ -110,6 +118,7 @@ class ForegroundTaskContractTest {
         val appSettings = source("AppSettings")
         assertTrue(appSettings.contains("preferences.getBoolean(\"stream\", false)"))
         assertTrue(source("MotionService").contains("if (!StreamCredentials.valid(user, password))"))
+        assertTrue(source("MotionService").contains("Manifest.permission.ACCESS_LOCAL_NETWORK"))
         assertTrue(source("RtspAuth").contains("init { require(StreamCredentials.valid(user, password))"))
     }
     @Test fun audioIsNeverRecordedStoredOrSent() {

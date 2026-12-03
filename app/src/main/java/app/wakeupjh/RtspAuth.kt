@@ -6,11 +6,50 @@ import java.security.SecureRandom
 /** RTSP credentials rules. URL-safe characters so the go2rtc URL needs no escaping. */
 object StreamCredentials {
     private val userPattern = Regex("[A-Za-z0-9._~-]{1,32}")
-    private val passwordPattern = Regex("[A-Za-z0-9._~-]{8,64}")
-    fun validUser(user: String?) = user != null && userPattern.matches(user)
-    fun validPassword(password: String?) = password != null && passwordPattern.matches(password)
-    fun valid(user: String?, password: String?) = validUser(user) && validPassword(password)
+    private val passwordPattern = Regex("[A-Za-z0-9._~-]{12,64}")
+    private val repeats = Regex("(.)\\1{3,}")
+    private val common = listOf("password", "passw0rd", "motionwake", "motion", "qwerty", "azerty", "letmein", "welcome", "admin",
+        "tablet", "homeassistant", "go2rtc", "rtsp", "123456", "654321", "abcdef", "fedcba")
+    private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+    const val GENERATED_LENGTH = 20
     const val MASK = "••••••"
+
+    fun validUser(user: String?) = user != null && userPattern.matches(user)
+
+    /** 12–64 URL-safe characters, not trivial (few distinct characters, runs, common words, the user name). */
+    fun validPassword(password: String?, user: String? = null): Boolean {
+        if (password == null || !passwordPattern.matches(password)) return false
+        val lower = password.lowercase()
+        if (lower.toSet().size < 6 || repeats.containsMatchIn(lower)) return false
+        if (common.any { lower.contains(it) }) return false
+        if (user != null && user.length >= 3 && lower.contains(user.lowercase())) return false
+        return !hasSequence(lower, 5)
+    }
+
+    /** Ascending or descending run of [length] characters (abcde, 98765). */
+    private fun hasSequence(text: String, length: Int): Boolean {
+        var run = 1; var direction = 0
+        for (i in 1 until text.length) {
+            val step = text[i] - text[i - 1]
+            if (step == 1 || step == -1) {
+                run = if (step == direction) run + 1 else 2
+                direction = step
+                if (run >= length) return true
+            } else { run = 1; direction = 0 }
+        }
+        return false
+    }
+
+    fun valid(user: String?, password: String?) = validUser(user) && validPassword(password, user)
+
+    /** Random password for the "Gerar" button: [GENERATED_LENGTH] characters, about 115 bits. */
+    fun generatePassword(random: java.security.SecureRandom): String {
+        while (true) {
+            val candidate = String(CharArray(GENERATED_LENGTH) { ALPHABET[random.nextInt(ALPHABET.length)] })
+            if (validPassword(candidate)) return candidate
+        }
+    }
+
     fun maskedUrl(user: String?, host: String, port: Int, path: String): String =
         "rtsp://${user ?: "utilizador"}:$MASK@$host:$port$path"
 }
@@ -20,11 +59,12 @@ object StreamCredentials {
  * The password never crosses the network; comparisons are constant-time.
  */
 class RtspAuth(private val user: String, private val password: String, val realm: String = "MotionWake") {
-    init { require(StreamCredentials.valid(user, password)) { "credentials required" } }
+    init { require(StreamCredentials.valid(user, password)) { "valid credentials required" } }
 
     fun challenge(nonce: String) = "Digest realm=\"$realm\", nonce=\"$nonce\""
 
-    fun verify(method: String, header: String?, nonce: String): Boolean {
+    /** [requestUri] is the Request-URI of the request line; the Digest uri parameter must designate the same resource. */
+    fun verify(method: String, header: String?, nonce: String, requestUri: String): Boolean {
         val value = header?.trim() ?: return false
         if (value.length < 7 || !value.regionMatches(0, "Digest ", 0, 7, ignoreCase = true)) return false
         val p = parseParams(value.substring(7))
@@ -34,6 +74,7 @@ class RtspAuth(private val user: String, private val password: String, val realm
         val headerNonce = p["nonce"] ?: return false
         val uri = p["uri"] ?: return false
         val response = p["response"]?.lowercase() ?: return false
+        if (!RtspProtocol.sameUri(uri, requestUri)) return false
         val expected = md5Hex("${md5Hex("$user:$realm:$password")}:$nonce:${md5Hex("$method:$uri")}")
         val okUser = same(username, user)
         val okRealm = same(headerRealm, realm)

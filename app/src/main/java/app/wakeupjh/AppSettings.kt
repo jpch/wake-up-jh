@@ -49,13 +49,14 @@ class AppSettings(context: Context) {
         if (value == null) editor.remove(key) else editor.putString(key, value)
         editor.apply()
     }
-    /** v0.1.7: fold the old wake/keep percentages into one sensitivity, once. */
+    /** v0.1.7: fold the old wake/keep percentages into one sensitivity, once. See [LegacyThresholds]. */
     fun migrateLegacyThresholds() {
-        if (!preferences.contains("wake") && !preferences.contains("keep")) return
-        val wake = if (preferences.contains("wake")) preferences.getInt("wake", 12) else null
-        val target = migratedSensitivity(wake, preferences.contains("sensitivity"))
-        val editor = preferences.edit().remove("wake").remove("keep")
-        if (target != null) editor.putInt("sensitivity", target)
+        val ints = listOf("wake", "keep", "sensitivity").filter { preferences.contains(it) }.associateWith { preferences.getInt(it, 0) }
+        val plan = LegacyThresholds.plan(ints)
+        if (plan.isEmpty()) return
+        val editor = preferences.edit()
+        plan.remove.forEach { editor.remove(it) }
+        plan.put.forEach { (key, value) -> editor.putInt(key, value) }
         editor.commit()
     }
     var idleScreenOff: Boolean
@@ -80,8 +81,18 @@ class AppSettings(context: Context) {
     companion object {
         const val CAMERA_FRONT = "front"
         const val CAMERA_BACK = "back"
-        /** Sensitivity to store for a legacy wake value, or null when nothing should change. */
-        fun migratedSensitivity(legacyWakePercent: Int?, hasSensitivity: Boolean): Int? =
-            if (legacyWakePercent == null || hasSensitivity) null else Sensitivity.fromWakePercent(legacyWakePercent)
+    }
+}
+
+/** Pure decision for the 0.1.7 settings migration, so it can be tested against a plain map. */
+object LegacyThresholds {
+    class Plan(val remove: Set<String>, val put: Map<String, Int>) { fun isEmpty() = remove.isEmpty() && put.isEmpty() }
+
+    /** [current] holds the integer values of whichever of "wake", "keep" and "sensitivity" are stored. */
+    fun plan(current: Map<String, Int>): Plan {
+        val remove = setOf("wake", "keep").filter { current.containsKey(it) }.toSet()
+        val wake = current["wake"]
+        val put = if (wake != null && !current.containsKey("sensitivity")) mapOf("sensitivity" to Sensitivity.fromWakePercent(wake)) else emptyMap()
+        return Plan(remove, put)
     }
 }

@@ -55,6 +55,9 @@ class SettingsActivity : Activity(), LifecycleOwner {
     private lateinit var previewView: PreviewView
     private lateinit var liveMotion: TextView
     private val refreshers = mutableListOf<() -> Unit>()
+    private val random = java.security.SecureRandom()
+    /** Non-stream settings changed while this screen was open: the service restarts once, when leaving. */
+    private var restartPending = false
     private val handler = Handler(Looper.getMainLooper())
     private val calibrationExecutor = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
@@ -96,7 +99,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         row("Modificar definições do sistema", { if (Settings.System.canWrite(this)) "Permitido" else "Por autorizar · necessário para o ecrã desligado" }) { ManualPermissions.writeSettings(this) }
         row("Câmara e notificações", { if (granted(Manifest.permission.CAMERA)) "Câmara permitida" else "Por autorizar" }) { requestRuntimePermissions() }
         row("Microfone", { if (granted(Manifest.permission.RECORD_AUDIO)) "Permitido" else "Por autorizar · só para a deteção por som" }) { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2) }
-        if (Build.VERSION.SDK_INT >= 37) row("Rede local", { if (granted(MotionService.LOCAL_NETWORK)) "Permitido" else "Por autorizar · só para o stream RTSP" }) { requestPermissions(arrayOf(MotionService.LOCAL_NETWORK), 3) }
+        if (Build.VERSION.SDK_INT >= 37) row("Rede local", { if (granted(Manifest.permission.ACCESS_LOCAL_NETWORK)) "Permitido" else "Por autorizar · só para o stream RTSP" }) { requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), 3) }
         row("Bateria: Sem restrições", { "Abre a ficha Android: Bateria > Sem restrições, se disponível" }) { ManualPermissions.battery(this) }
         row("Definições da app", { "Abre a ficha Android da Motion Wake" }) { ManualPermissions.details(this) }
         if (Build.VERSION.SDK_INT >= 33) note("Se o Android negar: Definições > Apps > Motion Wake > ⋮ > Permitir definições restritas (se disponível). Só o utilizador pode autorizar.")
@@ -144,16 +147,18 @@ class SettingsActivity : Activity(), LifecycleOwner {
         switchRow("Ativar stream RTSP", { streamSummary() }, { settings.streamEnabled }) { setStream(it) }
         row("Utilizador", { settings.streamUser ?: "Não definido" }) {
             input("Utilizador (letras, números, . _ ~ -)", settings.streamUser ?: "", number = false, password = false) { value ->
-                if (!StreamCredentials.validUser(value)) "1 a 32 caracteres: letras, números, . _ ~ -" else { settings.streamUser = value; applyChanges(); null }
+                if (!StreamCredentials.validUser(value)) "1 a 32 caracteres: letras, números, . _ ~ -" else { settings.streamUser = value; applyChanges(affectsStream = true); null }
             }
         }
         row("Palavra-passe", { if (settings.streamPassword == null) "Não definida" else StreamCredentials.MASK }) {
-            input("Palavra-passe (8–64: letras, números, . _ ~ -)", "", number = false, password = true) { value ->
-                if (!StreamCredentials.validPassword(value)) "8 a 64 caracteres: letras, números, . _ ~ -" else { settings.streamPassword = value; applyChanges(); null }
+            input("Palavra-passe (12–64: letras, números, . _ ~ -)", "", number = false, password = true,
+                generate = { StreamCredentials.generatePassword(random) }) { value ->
+                if (!StreamCredentials.validPassword(value, settings.streamUser)) "12 a 64 caracteres (letras, números, . _ ~ -), sem repetições, sequências, palavras comuns nem o utilizador. Use Gerar."
+                else { settings.streamPassword = value; applyChanges(affectsStream = true); null }
             }
         }
         row("Endereço", { StreamCredentials.maskedUrl(settings.streamUser, tabletAddress ?: "TABLET_IP", RtspProtocol.PORT, RtspProtocol.PATH) }) { }
-        note("H.264 1280×720 a 15 fps, porta ${RtspProtocol.PORT}, caminho ${RtspProtocol.PATH}. Só aceita clientes da rede local (endereços privados); autenticação Digest obrigatória. O vídeo não é cifrado: use só numa rede de confiança. Com o stream ligado, a câmara transmite mesmo com o ecrã apagado.\n\ngo2rtc:\nstreams:\n  tablet: rtsp://user:pass@TABLET_IP:${RtspProtocol.PORT}${RtspProtocol.PATH}")
+        note("H.264 1280×720 a 15 fps, porta ${RtspProtocol.PORT}, caminho ${RtspProtocol.PATH}. Só aceita clientes da rede local (endereços privados, por Wi-Fi ou Ethernet); autenticação Digest obrigatória; falhas repetidas bloqueiam o cliente temporariamente. O vídeo não é cifrado: use só numa rede de confiança. Com o stream ligado, a câmara transmite mesmo com o ecrã apagado. Enquanto estas definições estão abertas o stream fica em pausa (novos pedidos recebem 503).\n\ngo2rtc:\nstreams:\n  tablet: rtsp://user:pass@TABLET_IP:${RtspProtocol.PORT}${RtspProtocol.PATH}")
         note("Depois de iniciar, volte à app que pretende mostrar. As definições não abrem essa app automaticamente. Num Android recente, poderá ter de iniciar manualmente após reiniciar o tablet.")
     }
 
@@ -224,7 +229,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
             .setNegativeButton("Cancelar", null).create())
     }
     /** [onOk] returns an error message to keep the dialog open, or null when accepted. */
-    private fun input(title: String, value: String, number: Boolean, password: Boolean, onOk: (String) -> String?) {
+    private fun input(title: String, value: String, number: Boolean, password: Boolean, generate: (() -> String)? = null, onOk: (String) -> String?) {
         val field = EditText(this).apply {
             setText(value); isSingleLine = true; isSaveEnabled = false; filterTouchesWhenObscured = true
             inputType = when {
@@ -235,8 +240,15 @@ class SettingsActivity : Activity(), LifecycleOwner {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
         val body = LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)) }
-        val dialog = show(AlertDialog.Builder(this).setTitle(title).setView(body)
-            .setPositiveButton("OK", null).setNegativeButton("Cancelar", null).create())
+        val builder = AlertDialog.Builder(this).setTitle(title).setView(body)
+            .setPositiveButton("OK", null).setNegativeButton("Cancelar", null)
+        if (generate != null) builder.setNeutralButton("Gerar", null)
+        val dialog = show(builder.create())
+        if (generate != null) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            // Shown in clear once so it can be copied into go2rtc; everywhere else it stays masked.
+            field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            field.setText(generate()); field.setSelection(field.text.length); field.error = null
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val problem = onOk(field.text.toString())
             if (problem == null) { field.setText(""); dialog.dismiss() } else field.error = problem
@@ -268,7 +280,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshPermissionStatus()
         if (requestCode == 1) startCalibration()
-        if (requestCode == 2 || requestCode == 3) applyChanges()
+        if (requestCode == 2 || requestCode == 3) applyChanges(affectsStream = requestCode == 3)
     }
 
     /** Why detection cannot start, or null. */
@@ -286,14 +298,19 @@ class SettingsActivity : Activity(), LifecycleOwner {
         settings.enabled = on
         if (on) restartService() else stopService(Intent(this, MotionService::class.java))
     }
-    /** Settings apply immediately; a running service restarts with them. */
-    private fun applyChanges() {
+    /**
+     * Stream-affecting changes (stream on/off, credentials, camera, local network permission) restart the service now.
+     * Other changes apply when this screen closes: detection is paused while it is open anyway, and an
+     * earlier restart would only interrupt the stream for viewers.
+     */
+    private fun applyChanges(affectsStream: Boolean = false) {
         refreshPermissionStatus()
         if (!settings.enabled) return
         startProblem()?.let { error(it); return }
-        restartService()
+        if (affectsStream) restartService() else restartPending = true
     }
     private fun restartService() {
+        restartPending = false
         // Stop fully before a new configuration; the restart is queued after onDestroy.
         stopService(Intent(this, MotionService::class.java))
         handler.post {
@@ -304,10 +321,10 @@ class SettingsActivity : Activity(), LifecycleOwner {
     private fun setStream(on: Boolean) {
         if (on) {
             if (!StreamCredentials.valid(settings.streamUser, settings.streamPassword)) { error("Defina primeiro utilizador e palavra-passe."); return }
-            if (Build.VERSION.SDK_INT >= 37 && !granted(MotionService.LOCAL_NETWORK)) requestPermissions(arrayOf(MotionService.LOCAL_NETWORK), 3)
+            if (Build.VERSION.SDK_INT >= 37 && !granted(Manifest.permission.ACCESS_LOCAL_NETWORK)) requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), 3)
         }
         settings.streamEnabled = on
-        applyChanges()
+        applyChanges(affectsStream = true)
     }
     private fun chooseIdleMode() {
         choice("Repouso sem movimento", listOf("Ecrã preto (predefinição)", "Ecrã desligado"), if (settings.idleScreenOff) 1 else 0) { which ->
@@ -326,7 +343,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         choice("Câmara", options.map { it.second }, options.indexOfFirst { it.first == settings.camera }) { which ->
             settings.camera = options[which].first
             startCalibration()
-            applyChanges()
+            applyChanges(affectsStream = true)
         }
     }
 
@@ -393,6 +410,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         calibrationScore = null
         registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         RuntimeStatus.settingsOpen = false
+        if (restartPending && settings.enabled) restartService()
         super.onStop()
     }
     override fun onDestroy() {

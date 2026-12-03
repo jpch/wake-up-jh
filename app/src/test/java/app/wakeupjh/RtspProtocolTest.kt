@@ -43,4 +43,25 @@ class RtspProtocolTest {
         assertTrue(sdp.contains("profile-level-id=42c01f")); assertTrue(sdp.contains("sprop-parameter-sets=Z0LAHwE=,aAE="))
         assertTrue(sdp.contains("a=control:trackID=0"))
     }
+
+    @Test fun controlCharactersAndNonAsciiRejected() {
+        for (bad in listOf("OPTIONS rtsp://x/a\rb RTSP/1.0\r\nCSeq: 1", "OPTIONS rtsp://x RTSP/1.0\r\nCSeq: 1\r\nX: a\u0000b", "OPTIONS rtsp://x RTSP/1.0\r\nX: a\rb",
+            "OPTIONS rtsp://x RTSP/1.0\r\nX: \u007f", "OPTIONS rtsp://x RTSP/1.0\r\nX: caf\u00e9", "OPTIONS rtsp://x RTSP/1.0\r\nX: \u001b[2J")) assertNull(bad, RtspProtocol.parse(bad))
+        assertNotNull(RtspProtocol.parse("OPTIONS rtsp://x RTSP/1.0\r\nCSeq: 1\r\nX: a\tb"))
+    }
+    @Test fun contentBaseUsesServerValuesOnly() {
+        assertEquals("rtsp://TABLET_IP:8554/motionwake/", RtspProtocol.contentBase("TABLET_IP", 8554))
+        assertEquals("rtsp://[fe80::1]:8554/motionwake/", RtspProtocol.contentBase("fe80::1%wlan0", 8554))
+    }
+    @Test fun sameUriNormalisation() {
+        assertTrue(RtspProtocol.sameUri("rtsp://H:1/motionwake", "rtsp://h:1/motionwake/"))
+        assertTrue(RtspProtocol.sameUri("/motionwake", "/motionwake/")); assertTrue(RtspProtocol.sameUri("rtsp://h/a?x=1", "rtsp://h/a"))
+        assertFalse(RtspProtocol.sameUri("rtsp://h/a", "rtsp://h/b")); assertFalse(RtspProtocol.sameUri("rtsp://h/A", "rtsp://h/a"))
+        assertFalse(RtspProtocol.sameUri("/motionwake", "rtsp://h/motionwake")); assertFalse(RtspProtocol.sameUri("http://h/a", "http://h/a"))
+    }
+    @Test fun transportOptionsAreAllScanned() {
+        assertEquals(2, RtspProtocol.interleavedChannel("RTP/AVP;unicast;client_port=1-2, RTP/AVP/TCP;unicast;interleaved=2-3"))
+        assertEquals(0, RtspProtocol.interleavedChannel("RTP/AVP/TCP;unicast;interleaved=1-2, RTP/AVP/TCP;unicast;interleaved=0-1"))
+        assertNull(RtspProtocol.interleavedChannel("RTP/AVP;unicast;client_port=1-2, RTP/AVP/UDP;unicast"))
+    }
 }

@@ -87,6 +87,7 @@ class MotionService : LifecycleService() {
             } else action(state.tick(now))
             applyDisplayLock()
             keepOn.tick(now)
+            rtsp?.paused = RuntimeStatus.settingsOpen
             handler.postDelayed(this, 1000)
         }
     }
@@ -209,15 +210,22 @@ class MotionService : LifecycleService() {
         val user = settings.streamUser
         val password = settings.streamPassword
         if (!StreamCredentials.valid(user, password)) { RuntimeStatus.streamMessage = "Stream recusado: defina utilizador e palavra-passe."; return }
-        if (Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(this, LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
             RuntimeStatus.streamMessage = "Stream recusado: permita o acesso à rede local."; return
         }
-        val server = RtspServer(RtspAuth(user!!, password!!)) { streamEncoder?.requestKeyFrame() }
+        val server = RtspServer(RtspAuth(user!!, password!!), onStopped = { handler.post { onStreamStopped() } }) { streamEncoder?.requestKeyFrame() }
         if (!server.start()) { RuntimeStatus.streamMessage = "Stream indisponível: porta ${RtspProtocol.PORT} ocupada."; return }
         rtsp = server
         streamEncoder = StreamEncoder(server, ContextCompat.getMainExecutor(this))
         RuntimeStatus.streamActive = true
         RuntimeStatus.streamMessage = "Stream ativo."
+        updateNotification()
+    }
+    /** The listener died on its own (not by us): show it instead of keeping a "stream on" notification. */
+    private fun onStreamStopped() {
+        if (destroyed || !RuntimeStatus.streamActive) return
+        stopStream()
+        RuntimeStatus.streamMessage = "Stream parou: o servidor RTSP terminou. Volte a ativar o stream."
         updateNotification()
     }
     private fun stopStream() {
@@ -375,6 +383,5 @@ class MotionService : LifecycleService() {
     }
 
     companion object {
-        const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
     }
 }

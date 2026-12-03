@@ -4,7 +4,7 @@ package app.wakeupjh
  * RFC 6184 packetisation (single NAL unit and FU-A) of one H.264 access unit, framed for
  * RTP over the RTSP TCP connection (RFC 2326 §10.12: '$', channel, 16-bit length).
  */
-class H264Rtp(private val ssrc: Int, private var sequence: Int, private val channel: Int, private val maxPayload: Int = 1400) {
+class H264Rtp(val ssrc: Int, private var sequence: Int, private val channel: Int, private val maxPayload: Int = 1400) {
     init { require(maxPayload > 2) }
 
     fun packetize(accessUnit: ByteArray, presentationUs: Long, keyFrame: Boolean, sps: ByteArray?, pps: ByteArray?): ByteArray {
