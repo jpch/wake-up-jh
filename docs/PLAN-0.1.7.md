@@ -19,11 +19,11 @@ The RootEncoder RTSP server plugin (`pedroSG94/RTSP-Server` 1.4.3) was reviewed 
 - no hook to reject a client by address before it is served, the path is not enforced, and response/request logging is on by default.
 
 Instead the app uses RootEncoder **`encoder` 2.8.1** (Apache-2.0) for hardware H.264 encoding and a small, auditable RTSP server in `RtspServer.kt`:
-- accepts TCP on 8554; the peer address is checked first (`LanAddress`): RFC 1918, loopback, IPv4/IPv6 link-local, IPv6 ULA (and IPv4-mapped forms); any other peer is closed before a byte is read;
+- accepts TCP on 8554; the peer address is checked first (`LanAddress`): RFC 1918, IPv4/IPv6 link-local, IPv6 ULA (and IPv4-mapped forms), and only when the accepted socket's local address belongs to a Wi-Fi/hotspot/Ethernet interface (loopback only in tests); any other peer is closed before a byte is read;
 - RTSP Digest authentication (MD5, RFC 2617 without qop, as used by go2rtc/ffmpeg) on **every** method except `OPTIONS`; constant-time comparison; random nonce per connection; connection closed after 3 failures; no Basic (no cleartext password on the wire);
 - path must be `/motionwake` (optionally followed by `/trackID=0`), otherwise 404;
 - only RTP over the RTSP TCP connection (interleaved); UDP transport gets 461, so the app never sends datagrams to client-chosen ports;
-- bounded request size (8 KiB), read timeout, at most 4 clients, bounded per-client queue (drops until the next key frame when a client is slow);
+- bounded request size (8 KiB), an absolute 10 s deadline from accept to authenticated `PLAY`, at most 2 unauthenticated connections (1 per peer) and 4 authenticated ones, at most 2 pre-auth `OPTIONS`, `$` frames refused before `PLAY`, per-peer and global failure back-off, bounded per-client queue (drops until the next key frame when a client is slow);
 - H.264 RTP packetisation (RFC 6184 single NAL / FU-A) in `H264Rtp.kt`, unit tested;
 - credentials never logged; the server does not log at all.
 
