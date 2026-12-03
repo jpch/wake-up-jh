@@ -1,8 +1,12 @@
-# Motion Wake v0.1.6
+# Motion Wake v0.1.7
 
-- **MQTT removed.** No broker connection, no Home Assistant discovery and no data sent anywhere. The app no longer requests Internet or local network permissions. Stored broker host, user, password, device name and id are deleted on first start after updating.
-- **Screen off works over apps that keep the screen on.** In Screen off mode, when Display over other apps is allowed, the app also covers the foreground app with an opaque black window that does not keep the screen on. A covered app, such as a Home Assistant dashboard with a live camera stream, should then stop holding the display on. Black screen mode is unchanged.
-- **Fade in and out.** The black screen fades in over 1.5 s while brightness ramps down, and fades out over 0.5 s on wake. In Screen off mode the display turns off only after the fade, and wakes to black before fading back to the app.
-- versionCode 7. Same application id and signing certificate, installs over v0.1.5.
+- **New settings screen.** A simple list in the style of Fully Kiosk's Motion Detection settings: each row shows its current value and opens a dialog. Sections: Permissões, Deteção por câmara, Deteção por som, Ecrã, Stream para o Home Assistant. Changes apply immediately.
+- **One sensitivity (0–100).** Replaces the two wake/keep percentages; higher is more sensitive. Saved values are migrated automatically (the old 12 % / 3 % defaults become 36).
+- **Front or back camera.** Only cameras the tablet has are offered. Front stays the default.
+- **Calibration preview** inside settings only: a small preview and the live motion percentage. Background detection pauses while settings is open. Never shown over other apps.
+- **Sound detection** (off by default): a loud sound counts as motion. Only the sound level is computed in memory; audio is never recorded, stored or sent. Needs the microphone permission; after a reboot the microphone works once the app has been opened (Android 14+ rule).
+- **RTSP stream for Home Assistant / go2rtc** (off by default): `rtsp://user:pass@TABLET_IP:8554/motionwake`, H.264 1280×720 at 15 fps, hardware encoded, Digest authentication, LAN clients only, runs whether the screen is on or off. The notification says when the stream is on. See [GO2RTC.md](GO2RTC.md).
+- Internet permission returns **only** for the RTSP server, which accepts connections and never connects out. Android 17 also requires the local network permission to accept LAN viewers.
+- versionCode 8. Same application id and signing certificate, installs over v0.1.6.
 
-**Limits:** not physically tested. Whether a covered app stops holding the screen on depends on the Android version and device. A secure lock is still never bypassed; a Swipe lock still shows after the display turns off, so use lock screen None.
+**Limits:** not tested on a physical tablet. The stream image is not rotated; the stream pauses while settings is open; some devices may stop the camera or Wi-Fi when the display is off.

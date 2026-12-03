@@ -50,3 +50,33 @@ Nenhum teste de ataque foi dirigido a sistemas de terceiros. Provas locais: test
 ## v0.1.6
 
 MQTT removed: no network permissions, no Paho dependency, no broker credentials stored (old values purged on start). R-02 and the MQTT rows above no longer apply.
+
+## v0.1.7 — camera stream, microphone, network
+
+Developer self-assessment, to be confirmed by the independent security review before merge. New attack surface: an opt-in RTSP server on the LAN and an opt-in microphone level. Both are off by default.
+
+### Network rationale
+
+`android.permission.INTERNET` is re-added only so the RTSP server can accept viewers (Home Assistant / go2rtc). `ACCESS_LOCAL_NETWORK` is required by Android 17 for apps targeting API 37 to accept LAN connections; it is requested only when the stream is turned on. The app never opens outbound connections: no MQTT, okhttp, `HttpURLConnection`, URL APIs, telemetry or UDP. `usesCleartextTraffic=false` stays (it governs HTTP stacks; the RTSP server uses raw TCP and is covered by the controls below).
+
+### Controls
+
+| Area | Control |
+| --- | --- |
+| Exposure | Stream off by default; refuses to start without a valid user and password; port 8554, path `/motionwake` only (404 otherwise). Notification title/text say the stream is on; Android's camera indicator stays. |
+| Peer filter | `LanAddress`: RFC 1918, loopback, IPv4/IPv6 link-local, IPv6 ULA (and IPv4-mapped forms). Any other peer is closed in the accept loop before a byte is read or written. |
+| Authentication | RTSP Digest (MD5, RFC 2617 without qop) on every method except `OPTIONS`; per-connection random nonce (SecureRandom); constant-time comparisons; no Basic (no password on the wire); 3 failures close the connection after a 1 s delay. |
+| Protocol | Own minimal server (`RtspServer.kt`, `RtspProtocol.kt`): request head ≤ 8 KiB, body ≤ 4 KiB, 15 s handshake timeout, ≤ 4 connections, `SETUP` before `PLAY`, RTP only interleaved on the TCP connection (UDP → 461, so no datagrams to client-chosen ports). Per-viewer queue bounded to 30 frames; a slow viewer is dropped to the next key frame. |
+| Credentials | EncryptedSharedPreferences (Android Keystore AES-256); `allowBackup=false`, `fullBackupContent=false`, data extraction rules exclude cloud and device transfer. URL-safe character set, 8–64 character password. Password field masked, no autofill, not saved in instance state; settings and its dialogs use `FLAG_SECURE`. The URL shown in settings masks the password. The server never logs. |
+| Microphone | Off by default; `RECORD_AUDIO` + FGS type `microphone`, only while the app is visible (Android 14+); falls back to camera only. `SoundDetector` reads PCM into one reused buffer, reduces it to a dBFS number, clears the buffer on stop. No recorder, file, encoder or network path (contract test). |
+| Camera | Preview for calibration only inside settings (no overlay). Stream frames go from CameraX `Preview` → MediaCodec input surface → RTP; nothing is written to disk. |
+| Supply chain | RootEncoder `encoder` and `common` 2.8.1 (Apache-2.0) from JitPack, restricted with `exclusiveContent` to the `com.github.pedroSG94.RootEncoder` group; the build fails unless both AARs match pinned SHA-256 values. Ktor (used only by RootEncoder's client sockets, never loaded) is excluded. The RootEncoder RTSP-Server plugin (1.4.3) was **not** used: it only checks auth on `DESCRIBE` (a client can `SETUP`/`PLAY` without credentials), uses Basic auth with `==`, has no pre-read peer filter, ignores the path and logs requests. OSV query at build time: 56 runtime artifacts, 0 advisories. |
+| Unchanged | No device admin, `lockNow`, accessibility, keyguard dismiss or PIN bypass; overlay contract unchanged (fade, `OPAQUE`, not focusable, touch consumed). |
+
+### Residual risks
+
+- **R-06 — Medium — unencrypted video on the LAN.** RTSP over TCP is cleartext; anyone who can sniff the LAN can watch an active stream (Digest protects the password, not the video). Mitigation: off by default, LAN-only peers, documented "trusted network only, never port-forward". RTSPS/SRTP not available in go2rtc's simple path without more dependencies.
+- **R-07 — Low — Digest MD5.** MD5 Digest is weak against offline guessing if a challenge/response is captured on the LAN. Mitigation: password length ≥ 8 from a 66-character set; recommend 16+ random characters.
+- **R-08 — Low — LAN denial of service.** A LAN host can hold the 4 connection slots for up to 15 s each. Impact limited to the stream.
+- **R-09 — Info — address spoofing.** The allow-list trusts the TCP peer address; a spoofed source cannot complete the TCP handshake, but a router that NATs Internet traffic to a private address (port forward) would bypass it. Documented: never forward port 8554.
+- **R-10 — Info — JitPack.** Builds artifacts from the upstream tag; mitigated by exact version and SHA-256 pinning.

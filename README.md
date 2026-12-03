@@ -1,22 +1,32 @@
 # Motion Wake
 
-**v0.1.6** — controlo visual do ecrã por movimento, sem substituir a aplicação aberta. Sem movimento, o ecrã pode ficar preto (predefinição) ou mesmo desligado. APK nas [releases](https://github.com/jpch/wake-up-jh/releases).
+**v0.1.7** — controlo visual do ecrã por movimento (e, opcionalmente, por som), sem substituir a aplicação aberta. Sem movimento, o ecrã pode ficar preto (predefinição) ou mesmo desligado. APK nas [releases](https://github.com/jpch/wake-up-jh/releases).
 
 > **Protótipo: validar no tablet.** Não foram executados testes físicos nem instrumentados nesta versão. Ecrã preto não é suspensão real: ecrã, CPU e câmara continuam ligados, com consumo e calor. Mesmo em AMOLED, não significa que o dispositivo esteja inteiramente desligado.
 
 ## Funcionamento
 
-- Serviço em primeiro plano com notificação persistente e indicador de câmara Android. Análise local CameraX, resolução preferida 320×240, grelha de luminância 32×24, cerca de 1 análise/s. Não grava nem transmite imagens, áudio ou rostos.
+- Serviço em primeiro plano com notificação persistente e indicador de câmara Android. Análise local CameraX (câmara **frontal** por omissão ou **traseira**; só são oferecidas as que o tablet tem), resolução preferida 320×240, grelha de luminância 32×24, cerca de 1 análise/s. Não grava imagens, áudio ou rostos; só transmite vídeo se o stream RTSP for ativado (ver abaixo).
+- **Definições em lista**, ao estilo das definições de deteção de movimento do Fully Kiosk: cada linha mostra o valor atual a cinzento e abre um diálogo. Secções: **Permissões**, **Deteção por câmara**, **Deteção por som**, **Ecrã** e **Stream para o Home Assistant**. As alterações aplicam-se de imediato.
+- **Pré-visualização para calibrar**, só dentro das definições: imagem pequena da câmara e percentagem de movimento em tempo real. Enquanto as definições estão abertas, a deteção em segundo plano fica em pausa. Nunca aparece por cima de outras apps.
 - Opção **Repouso sem movimento**: **Ecrã preto** (predefinição) ou **Ecrã desligado**. O ecrã desligado é para tablets com bloqueio em Nenhum: encurta o tempo até o ecrã apagar nas definições do sistema para 1 s enquanto está em repouso, liberta o lock de ecrã, mantém CPU e câmara, e restaura o tempo original ao acordar. Se **Mostrar sobre outras apps** estiver permitido, tapa também a app aberta com preto (sem manter o ecrã ligado), para que um vídeo ou stream de câmara ao vivo, por exemplo num dashboard do Home Assistant, deixe de impedir o ecrã de apagar. Depende do Android do tablet. Exige **Modificar definições do sistema**. Não usa administrador, `lockNow` nem acessibilidade. Se o bloqueio for seguro, a app recusa ativar este modo e não o contorna.
 - Após **30 segundos** sem movimento (5–3600 configuráveis), no modo preto coloca uma janela **preta opaca** sobre a aplicação aberta. O brilho dessa janela fica no mínimo (`screenBrightness=0`), **sem escrever nas definições globais**. Ao retirar a janela, regressa o brilho nativo/automático ou a preferência da aplicação à frente.
-- Movimento forte (12% por omissão) retira o preto; movimento mais fraco (3%) renova o prazo enquanto visível. Menor percentagem = maior sensibilidade. Mudanças globais de luz também contam; não reconhece pessoas.
+- **Sensibilidade 0–100** (maior = mais sensível; 36 por omissão): define a percentagem de imagem alterada que retira o preto (36 → 12%) e, a um quarto disso, a que renova o prazo enquanto visível (36 → 3%). Mudanças globais de luz também contam; não reconhece pessoas.
+- **Deteção por som** (desligada por omissão, sensibilidade 0–100): um som forte conta como movimento. Só o nível (dBFS) é calculado em memória; o áudio **nunca é gravado, guardado nem enviado**. Exige a permissão Microfone. Regra do Android 14+: depois de reiniciar o tablet, o microfone só funciona após abrir a app; até lá a deteção continua só com a câmara.
 - **Transições suaves:** o preto aparece em 1,5 s com o brilho a descer e desaparece em 0,5 s. No modo ecrã desligado, o ecrã só apaga depois da transição e, ao acordar, acende em preto e revela a app.
 - **Um toque só acorda:** o fluxo de toque é consumido até levantar o dedo, sem clicar na app por baixo. Movimento durante esse toque adiam a remoção até ao fim do gesto.
 - Nunca abre, relança ou traz outra aplicação/tarefa para a frente. A app que estava aberta permanece lá. Só os botões manuais de permissões e o toque na notificação abrem ecrãs.
 - No modo preto, enquanto o serviço corre, um wake lock de ecrã mantém-no ligado **independentemente da app à frente, do movimento ou do estado preto**. No modo ecrã desligado, esse lock só é mantido enquanto o ecrã deve estar aceso. Um lock parcial mantém CPU/câmara; ambos são limitados a 10 minutos e renovados a cada 5 minutos. `Parar já`, desativar ou terminar o processo liberta-os e remove a janela: o Android regressa ao comportamento normal.
 - A app **não bloqueia nem desbloqueia**. Pode manter o seu PIN. Botão físico de energia, políticas de segurança, força de paragem, restrições de bateria ou falha/morte do serviço continuam a poder apagar/bloquear o tablet. Nenhuma garantia contorna o Android.
 - Se outra app usar a câmara, a deteção aguarda a disponibilidade e tenta retomar automaticamente (CameraX; falhas de associação têm nova tentativa). Durante a pausa conhecida, retira o preto e mantém o ecrã ligado. Não monopoliza nem força prioridade sobre uma videochamada. Compatibilidade a validar no tablet.
-- **Sem rede:** desde a v0.1.6 não há MQTT nem qualquer envio de dados; a app não pede permissão de Internet. Ao atualizar, as definições MQTT antigas (broker, utilizador, palavra-passe, nome, identidade) são apagadas.
+- **Stream RTSP para o Home Assistant / go2rtc** (desligado por omissão): `rtsp://utilizador:palavra-passe@TABLET_IP:8554/motionwake`, H.264 1280×720 a 15 fps codificado por hardware, da mesma câmara da deteção. Utilizador e palavra-passe obrigatórios (autenticação Digest); só aceita clientes da rede local (endereços privados). Funciona com o ecrã ligado ou desligado; a notificação indica quando está ativo e as definições mostram o endereço com a palavra-passe mascarada. Configuração em [docs/GO2RTC.md](docs/GO2RTC.md):
+
+  ```yaml
+  streams:
+    tablet: rtsp://user:pass@TABLET_IP:8554/motionwake
+  ```
+
+- **Rede só para o stream:** a permissão de Internet existe apenas para o servidor RTSP, que aceita ligações e nunca liga para fora. Sem MQTT, telemetria nem envio de dados. No Android 17 é também necessária a permissão **Rede local** para aceitar clientes da LAN.
 
 ### Limite importante: barras e zonas protegidas
 
@@ -26,12 +36,12 @@ Referências: [WindowManager.LayoutParams](https://developer.android.com/referen
 
 ## Instalar / atualizar
 
-1. Parar a deteção. Instalar **por cima**, sem desinstalar nem apagar dados: `adb install -r wake-up-jh-v0.1.6.apk`, ou abrir o APK no tablet / atualizar pelo Obtainium. A chave fixa e o pacote mantêm-se; `versionCode=7`.
+1. Parar a deteção. Instalar **por cima**, sem desinstalar nem apagar dados: `adb install -r wake-up-jh-v0.1.7.apk`, ou abrir o APK no tablet / atualizar pelo Obtainium. A chave fixa e o pacote mantêm-se; `versionCode=8`.
 2. Abrir Motion Wake. A migração restaura primeiro o keyguard se a app era dona; só depois retira o papel de dona e o administrador antigo. Se a remoção for assíncrona/falhar, fica pendente e repete ao abrir; não inicia a deteção até confirmar. Não configura PIN nem apaga dados.
 3. Premir **Permitir Mostrar sobre outras apps** e autorizar no Android. O estado atualiza ao regressar. Android 13+: se existir bloqueio por definições restritas, ir a Apps > Motion Wake > ⋮ > Permitir definições restritas; o atalho **Abrir definições da app** ajuda, mas a opção varia.
-4. Conceder **Câmara** e **Notificações**. Usar **Bateria: configurar Sem restrições**: abre a ficha Android; escolher Bateria > Sem restrições, se disponível. Não concede isenções automaticamente.
+4. Conceder **Câmara** e **Notificações** (e **Microfone** / **Rede local** só se usar som ou stream). Usar **Bateria: configurar Sem restrições**: abre a ficha Android; escolher Bateria > Sem restrições, se disponível. Não concede isenções automaticamente.
 5. Os botões de permissões estão juntos no topo. Para **Ecrã desligado**, premir também **Permitir modificar definições do sistema** e ter o bloqueio do tablet em Nenhum.
-6. Ativar deteção, escolher o repouso, ajustar tempo/sensibilidades e **Guardar e aplicar**. Voltar à aplicação que quer mostrar. Testar pelo menos 20 ciclos.
+6. Ativar deteção, escolher câmara, repouso, tempo e sensibilidade (usar a pré-visualização para calibrar). Opcionalmente ativar som e stream. Voltar à aplicação que quer mostrar. Testar pelo menos 20 ciclos.
 
 **Não existe ativação de administrador/dono nesta versão.** O antigo `AdminReceiver` fica apenas como componente de compatibilidade, sem políticas `force-lock`, para remover autoridade após atualizar; é desativado no PackageManager depois de confirmada a remoção, desaparecendo das opções de administração. Antes disso, uma nova ativação manual é imediatamente retirada. Não existe `lockNow`, bypass de PIN, Accessibility Service, root ou escrita de brilho global.
 
@@ -46,7 +56,10 @@ API 26–34 tenta retomar se já estava ativada e as permissões existem; o fabr
 - [ ] Com outra app à frente e timeout Android curto, aguardar >5 minutos sem movimento: permanece interativo, sem bloqueio; o preto não altera a tarefa aberta.
 - [ ] Preto mínimo, recortes e orientação: registar as barras/indicadores que o Android mantém visíveis. Confirmar luminosidade LCD/AMOLED real.
 - [ ] Toque longo, arrasto e múltiplos dedos: o primeiro gesto apenas retira o preto, sem acionar botões por baixo; movimento durante o gesto também não deixam passar cliques.
-- [ ] Movimento retira preto; dois limiares e prazo funcionam. Auto brilho/preferência anterior regressa.
+- [ ] Movimento retira preto; sensibilidade e prazo funcionam; definições antigas migradas para a sensibilidade equivalente. Auto brilho/preferência anterior regressa.
+- [ ] Câmara traseira/frontal, pré-visualização nas definições e pausa da deteção enquanto estão abertas.
+- [ ] Som forte acorda; após reiniciar, o microfone só volta depois de abrir a app.
+- [ ] Stream no go2rtc com o ecrã ligado e desligado; credencial errada recusada; orientação da imagem; consumo/calor com o stream ligado.
 - [ ] Abrir videochamada/câmara noutra app, verificar pausa e retoma; botão físico e PIN continuam protegidos.
 - [ ] Ecrã desligado com stream de câmara ao vivo à frente: apaga após o tempo sem movimento e acende com movimento.
 - [ ] Reinício, force stop, restrições do fabricante e ensaio alimentado 24h: consumo/calor/estabilidade.
@@ -62,7 +75,7 @@ python3 -m unittest discover -s scripts/tests -v
 python3 scripts/audit_dependencies.py
 ```
 
-Testes JVM: detetor, máquina de estados **visuais**, renovação/libertação dos locks e ordem/falhas/idempotência da migração. Testes de contrato verificam ausência de lançamentos automáticos, APIs de bloqueio e permissões perigosas desnecessárias. São testes de lógica/contrato, **não comprovam comportamento WindowManager/CameraX num tablet**.
+Testes JVM: detetor, sensibilidade e migração, máquina de estados **visuais**, renovação/libertação dos locks, ordem/falhas/idempotência da migração, nível de som, lista de endereços LAN, autenticação Digest, pedidos RTSP e empacotamento RTP H.264. Testes de contrato verificam ausência de lançamentos automáticos, APIs de bloqueio e permissões perigosas desnecessárias. São testes de lógica/contrato, **não comprovam comportamento WindowManager/CameraX num tablet**.
 
 ## Releases e assinatura
 
@@ -90,8 +103,8 @@ A assinatura estável não elimina a necessidade de validação física do table
 
 ## Segurança
 
-Credenciais em EncryptedSharedPreferences/Android Keystore, backup desligado, palavra-passe sem autofill/estado e definições com FLAG_SECURE e filtro de toques obscurecidos. Sem analytics, servidor HTTP, imagem em disco ou logs de credenciais.
+Credenciais do stream em EncryptedSharedPreferences/Android Keystore, backup e transferência desligados, palavra-passe mascarada, sem autofill/estado, definições e diálogos com FLAG_SECURE e filtro de toques obscurecidos. Sem analytics, servidor HTTP, imagem ou áudio em disco, nem logs de pedidos/credenciais. O servidor RTSP aceita só clientes LAN, exige Digest em todos os métodos exceto OPTIONS, só RTP sobre TCP, limita pedidos e clientes. O vídeo RTSP não é cifrado: usar só numa rede de confiança e nunca reencaminhar a porta 8554 para a Internet. RootEncoder (Apache-2.0) é usado apenas como codificador H.264, versão fixa e checksum verificado na compilação.
 
 Sobreposição opaca, não focável, sem recolha de texto nem encaminhamento de input; sai com toque, movimento ou paragem. Não desenha interfaces de consentimento, não oculta indicadores de sistema nem pede para contornar janelas protegidas. Expor o launcher não inicia o serviço por extras. Serviço/boot privados; receiver legado exportado apenas com BIND_DEVICE_ADMIN. PendingIntents imutáveis; permissões Actions mínimas e ações fixadas por SHA; secrets só no passo de assinatura da tag.
 
-Revisão, limitações e resultados em [QA e segurança v0.1.4](docs/QA-SECURITY-0.1.4.md). A biblioteca security-crypto está descontinuada pelo AndroidX; a substituição futura exige migração cuidadosa do armazenamento, não realizada nesta versão.
+Revisão, limitações e resultados em [revisão de segurança](docs/SECURITY_REVIEW.md) e [QA e segurança v0.1.4](docs/QA-SECURITY-0.1.4.md). A biblioteca security-crypto está descontinuada pelo AndroidX; a substituição futura exige migração cuidadosa do armazenamento, não realizada nesta versão.
