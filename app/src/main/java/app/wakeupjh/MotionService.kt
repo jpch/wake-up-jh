@@ -176,6 +176,8 @@ class MotionService : LifecycleService() {
                 if (Build.VERSION.SDK_INT >= 30) startForeground(1, notification(RuntimeStatus.streamActive), foregroundType)
                 else startForeground(1, notification(RuntimeStatus.streamActive))
             } catch (_: RuntimeException) { /* already foreground with this type */ }
+            // Already in the foreground: report it, so a boot activity waiting on this value does not see a stale PENDING.
+            RuntimeStatus.foregroundStart = ForegroundStart.STARTED
             reconcileSound(addMicType = false)
             return START_STICKY
         }
@@ -196,6 +198,8 @@ class MotionService : LifecycleService() {
             } else startForeground(1, notification(false))
         } catch (_: RuntimeException) {
             RuntimeStatus.foregroundStart = ForegroundStart.FAILED
+            // L-13: tell the user, so a direct-start fallback is not silent.
+            BootReceiver.postResumeNotification(this)
             RuntimeStatus.message = "O Android impediu o início da câmara. Abra a app e inicie manualmente."
             stopSelf(); return START_NOT_STICKY
         }

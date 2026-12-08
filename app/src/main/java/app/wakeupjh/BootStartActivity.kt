@@ -22,6 +22,7 @@ class BootStartActivity : Activity() {
     private var deadline = 0L
     /** L4: only one polling chain, even if the activity is paused and resumed. */
     private var polling = false
+    private var launchSucceeded = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,6 +36,13 @@ class BootStartActivity : Activity() {
             val granted = BootStartToken.consume(SystemClock.elapsedRealtime()) // refuses tokens older than 30 s
             if (granted == null) { finishSelf(); return }
             grant = granted
+            // Late activity (after the fallback, or the service already running): consume the token (one-shot) and, if
+            // the service runs, skip our own service start and go straight to launching the chosen app.
+            if (BootActivityPlan.step(RuntimeStatus.running) == BootActivityPlan.Step.LAUNCH_ONLY) {
+                cancelResumeNotificationIfRunning()
+                if (granted.launchApp) launchChosenApp(attempt = 1) else finishLater()
+                return
+            }
             RuntimeStatus.foregroundStart = ForegroundStart.PENDING
             if (!BootReceiver.startService(this)) { afterService(false); return }
             deadline = SystemClock.elapsedRealtime() + SERVICE_WAIT_MS
@@ -53,9 +61,14 @@ class BootStartActivity : Activity() {
         }
     }
 
+    private fun cancelResumeNotificationIfRunning() {
+        if (RuntimeStatus.running) BootReceiver.cancelResumeNotification(this)
+    }
+
     private fun afterService(ok: Boolean) {
         if (finished) return
-        if (!ok) BootReceiver.postResumeNotification(this)
+        if (ok) cancelResumeNotificationIfRunning()
+        else if (!RuntimeStatus.running) BootReceiver.postResumeNotification(this)
         if (grant?.launchApp == true) launchChosenApp(attempt = 1) else finishLater()
     }
 
@@ -68,6 +81,7 @@ class BootStartActivity : Activity() {
         if (finished) return
         val launched = try { AppLauncher.launch(this, AppSettings(this).launchChoice()) } catch (_: RuntimeException) { false }
         RuntimeStatus.bootLaunch = if (launched) BootLaunchResult.REQUESTED else BootLaunchResult.FAILED
+        launchSucceeded = launched
         if (!launched && attempt < LAUNCH_ATTEMPTS) handler.postDelayed({ launchChosenApp(attempt + 1) }, LAUNCH_RETRY_MS)
         else finishLater()
     }
@@ -85,7 +99,16 @@ class BootStartActivity : Activity() {
     }
 
     override fun onDestroy() {
+        // Code Low: if the activity is destroyed while the chosen-app launch (or its retry) is still pending, do it now
+        // instead of dropping it. Only when this activity consumed a grant that planned the launch, and not already done.
+        val pendingLaunch = grant?.launchApp == true && !launchSucceeded && !isChangingConfigurations
         handler.removeCallbacksAndMessages(null)
+        if (pendingLaunch) {
+            launchSucceeded = true // once
+            val launched = try { AppLauncher.launch(this, AppSettings(this).launchChoice()) } catch (_: RuntimeException) { false }
+            RuntimeStatus.bootLaunch = if (launched) BootLaunchResult.REQUESTED else BootLaunchResult.FAILED
+        }
+        finished = true
         super.onDestroy()
     }
 

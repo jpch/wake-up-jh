@@ -2,8 +2,9 @@ package app.wakeupjh
 
 /**
  * Pure back-off for restarting a sound detector whose capture thread died while sound detection is on and the
- * microphone foreground-service type is held. First retry [FIRST_MS] after the failure is noticed, then doubling up to
- * [MAX_MS]. A successful start resets it.
+ * microphone foreground-service type is held. When the failure is first noticed, the next 1 s tick retries right
+ * away; after a failed attempt the following waits are 5 s, 10 s, 20 s, 40 s and 60 s (then 60 s). A successful start
+ * resets it.
  */
 class SoundWatchdog {
     private var nextRetryAt = Long.MIN_VALUE

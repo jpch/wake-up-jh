@@ -77,8 +77,38 @@ class BootStartTokenTest {
         assertTrue(BootStartToken.wasConsumed(fresh))
     }
 
-    @Test fun revokeOnlyClearsItsOwnGrant() {
+    @Test fun issueReusesAPendingValidTokenAndMergesTheLaunchFlag() {
+        BootStartToken.consume(0)
+        val first = BootStartToken.issue(launchApp = false, now = 1_000)   // e.g. MY_PACKAGE_REPLACED
+        val second = BootStartToken.issue(launchApp = true, now = 2_000)   // overlapping BOOT_COMPLETED
+        assertSame(first, second)
+        assertEquals(1_000L, second.issuedAt)                              // expiry counted from the first issue
+        val consumed = BootStartToken.consume(2_500)
+        assertSame(first, consumed)
+        assertTrue(consumed!!.launchApp)
+    }
+
+    @Test fun issueReplacesAnExpiredPendingToken() {
+        BootStartToken.consume(0)
         val old = BootStartToken.issue(false, 0)
+        val fresh = BootStartToken.issue(false, BootStartToken.MAX_AGE_MS + 1)
+        assertNotSame(old, fresh)
+    }
+
+    @Test fun fallbackDoesNotRevokeTheTokenSoALateActivityStillRuns() {
+        BootStartToken.consume(0)
+        val token = BootStartToken.issue(launchApp = true, now = 0)
+        // Fallback at 4.5 s: token unconsumed, service not running -> fallback acts, token untouched.
+        assertEquals(BootFallback.Action.NOTIFY, BootFallback.decide(BootStartToken.wasConsumed(token), false, 36))
+        val late = BootStartToken.consume(10_000)
+        assertSame(token, late)
+        assertNull(BootStartToken.consume(10_100)) // still one-shot
+    }
+
+    @Test fun revokeOnlyClearsItsOwnGrant() {
+        BootStartToken.consume(0)
+        val old = BootStartToken.issue(false, 0)
+        BootStartToken.consume(0)
         val newer = BootStartToken.issue(true, 0)
         BootStartToken.revoke(old)
         assertSame(newer, BootStartToken.consume(0))
@@ -86,6 +116,7 @@ class BootStartTokenTest {
         BootStartToken.revoke(g)
         assertNull(BootStartToken.consume(0))
     }
+
 }
 
 class BootFallbackTest {
@@ -137,5 +168,15 @@ class SoundWatchdogTest {
         w.onSuccess()
         assertEquals(SoundWatchdog.FIRST_MS, w.currentDelayMs)
         assertTrue(w.shouldRetry(0))
+    }
+}
+
+class BootActivityPlanTest {
+    @Test fun serviceAlreadyRunningMeansLaunchOnly() {
+        assertEquals(BootActivityPlan.Step.LAUNCH_ONLY, BootActivityPlan.step(serviceRunning = true))
+    }
+
+    @Test fun serviceNotRunningMeansStartTheServiceThenLaunch() {
+        assertEquals(BootActivityPlan.Step.START_SERVICE_THEN_LAUNCH, BootActivityPlan.step(serviceRunning = false))
     }
 }

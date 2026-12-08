@@ -224,6 +224,17 @@ class SoundOwnershipContractTest {
         val branch = service.substringAfter("if (started) {").substringBefore("val wantMic")
         assertTrue(branch.contains("reconcileSound(addMicType = false)"))
     }
+    @Test fun repeatedStartReportsForegroundStarted() {
+        val service = source("MotionService")
+        val branch = service.substringAfter("if (started) {").substringBefore("val wantMic")
+        assertTrue(branch.contains("RuntimeStatus.foregroundStart = ForegroundStart.STARTED"))
+    }
+    @Test fun bootFallbackNeverRevokesTheToken() {
+        val receiver = source("BootReceiver")
+        val check = receiver.substringAfter("private fun checkBootActivity").substringBefore("companion object")
+        assertFalse(check.contains("revoke"))
+        assertTrue(source("MotionService").contains("BootReceiver.postResumeNotification(this)"))
+    }
     @Test fun serviceHasNoSettingsDrivenPause() {
         val all = java.io.File("src/main/java/app/wakeupjh").listFiles()!!.filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
         for (gone in listOf("SoundHandOff", "soundPausedBySettings", "serviceMicReleased", "settingsOpenListener", "deferStart", "releaseTimedOut", "syncSoundWithSettings")) assertFalse(gone, all.contains(gone))

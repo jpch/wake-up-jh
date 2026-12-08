@@ -25,7 +25,7 @@ class AppSettings(context: Context) {
     val launchAppCertPin: String?
         get() = preferences.getString("launch_app_cert", null)
 
-    /** Saves package and pin in one commit, so they never disagree. Passing a null package clears the choice ("Nenhuma"); a stored package without a pin is never launched. */
+    /** Saves package and pin together with one apply() (asynchronous write), so they never disagree. Passing a null package clears the choice ("Nenhuma"); a stored package without a pin is never launched. */
     fun setLaunchChoice(packageName: String?, certPin: String?) {
         val name = packageName?.trim()?.takeIf { it.isNotEmpty() }
         require(name == null || (LaunchTarget.wellFormed(name) && name != ownPackage)) { "Not a launchable package name" }

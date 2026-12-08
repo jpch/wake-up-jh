@@ -70,18 +70,16 @@ class BootReceiver : BroadcastReceiver() {
         val consumed = BootStartToken.wasConsumed(token)
         when (BootFallback.decide(consumed, RuntimeStatus.running, Build.VERSION.SDK_INT)) {
             BootFallback.Action.NONE -> Unit
+            // The token stays valid here until its 30 s expiry, so a late BootStartActivity still runs.
             BootFallback.Action.DIRECT_START -> {
-                BootStartToken.revoke(token)
                 if (!startService(context)) postResumeNotification(context)
             }
-            BootFallback.Action.NOTIFY -> {
-                BootStartToken.revoke(token)
-                postResumeNotification(context)
-            }
+            BootFallback.Action.NOTIFY -> postResumeNotification(context)
         }
     }
 
     companion object {
+        const val RESUME_NOTIFICATION_ID = 2
         /** Delayed check for a silently dropped boot activity; with the checks it stays inside the ~10 s goAsync budget. */
         const val FALLBACK_CHECK_MS = 4_500L
 
@@ -89,12 +87,16 @@ class BootReceiver : BroadcastReceiver() {
             ContextCompat.startForegroundService(context, Intent(context, MotionService::class.java)); true
         } catch (_: RuntimeException) { false } // while-in-use/vendor restriction: fall back to the notification
 
+        internal fun cancelResumeNotification(context: Context) {
+            try { context.getSystemService(NotificationManager::class.java).cancel(RESUME_NOTIFICATION_ID) } catch (_: RuntimeException) { }
+        }
+
         internal fun postResumeNotification(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("restart", "Retomar deteção", NotificationManager.IMPORTANCE_DEFAULT))
             val open = PendingIntent.getActivity(context, 1, Intent(context, SettingsActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                manager.notify(2, NotificationCompat.Builder(context, "restart").setSmallIcon(R.drawable.ic_motion)
+                manager.notify(RESUME_NOTIFICATION_ID, NotificationCompat.Builder(context, "restart").setSmallIcon(R.drawable.ic_motion)
                     .setContentTitle("Motion Wake: retomar deteção").setContentText("Toque para abrir e iniciar a câmara após o arranque.")
                     .setContentIntent(open).setAutoCancel(true).build())
             }
