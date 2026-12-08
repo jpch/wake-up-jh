@@ -42,7 +42,11 @@ object RuntimeStatus {
     @Volatile var soundDbfs = AudioLevel.SILENCE_DBFS
     @Volatile var streamActive = false
     @Volatile var streamMessage = ""
+    /** Result of the last boot launch of the chosen app, in memory only (lost when the process dies). */
+    @Volatile var bootLaunch = BootLaunchResult.NOT_ATTEMPTED
 }
+
+enum class BootLaunchResult { NOT_ATTEMPTED, REQUESTED, FAILED }
 
 class MotionService : LifecycleService() {
     private val handler = Handler(Looper.getMainLooper())
@@ -66,6 +70,9 @@ class MotionService : LifecycleService() {
     /** Whether this service run may use the microphone (permission and foreground type), kept to resume after settings closes. */
     private var micAllowed = false
     private var soundPausedBySettings = false
+    /** Sound preferences cached per service run (the service is restarted when settings change), not read from the encrypted prefs every tick. */
+    private var soundEnabled = false
+    private var soundSensitivity = AudioLevel.DEFAULT_SENSITIVITY
     private var lastLoudAt = Long.MIN_VALUE
     private var rtsp: RtspServer? = null
     private var streamEncoder: StreamEncoder? = null
@@ -127,6 +134,8 @@ class MotionService : LifecycleService() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        soundEnabled = settings.soundEnabled
+        soundSensitivity = settings.soundSensitivity
         if (!LegacyAdminCleanup.run(this, settings) || !idleReady() || !settings.enabled || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             stopSelf(); return START_NOT_STICKY
         }
@@ -140,7 +149,7 @@ class MotionService : LifecycleService() {
             } catch (_: RuntimeException) { /* already foreground with this type */ }
             return START_STICKY
         }
-        val wantMic = settings.soundEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val wantMic = soundEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         var micAllowed = wantMic
         try {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -188,17 +197,19 @@ class MotionService : LifecycleService() {
      * (the camera works the same way) and resumes when it closes. Never two readers at once.
      */
     private fun syncSoundWithSettings() {
-        if (!settings.soundEnabled) return
-        if (RuntimeStatus.settingsOpen) {
-            val running = sound ?: return
-            running.stop(); sound = null
-            soundPausedBySettings = true
-            RuntimeStatus.soundActive = false
-            RuntimeStatus.soundMessage = "Em pausa enquanto as definições estão abertas."
-            updateNotification()
-        } else if (soundPausedBySettings && micAllowed) {
-            soundPausedBySettings = false
-            startSound(true)
+        when (SoundHandOff.next(RuntimeStatus.settingsOpen, soundEnabled, sound != null, soundPausedBySettings, micAllowed)) {
+            SoundHandOff.Action.NONE -> Unit
+            SoundHandOff.Action.PAUSE -> {
+                sound?.stop(); sound = null
+                soundPausedBySettings = true
+                RuntimeStatus.soundActive = false
+                RuntimeStatus.soundMessage = "Em pausa enquanto as definições estão abertas."
+                updateNotification()
+            }
+            SoundHandOff.Action.RESUME -> {
+                soundPausedBySettings = false
+                startSound(true)
+            }
         }
     }
     private fun startSound(allowed: Boolean) {
@@ -206,9 +217,15 @@ class MotionService : LifecycleService() {
         RuntimeStatus.soundActive = false
         RuntimeStatus.soundDbfs = AudioLevel.SILENCE_DBFS
         RuntimeStatus.soundMessage = ""
-        if (!settings.soundEnabled) return
+        if (!soundEnabled) return
+        if (SoundHandOff.deferStart(RuntimeStatus.settingsOpen, soundEnabled)) {
+            // Settings owns the microphone for its live level display; resume when it closes.
+            soundPausedBySettings = true
+            RuntimeStatus.soundMessage = "Em pausa enquanto as definições estão abertas."
+            return
+        }
         if (!allowed) { RuntimeStatus.soundMessage = "Microfone indisponível: o Android só o permite depois de abrir a app (por exemplo após reiniciar)."; return }
-        val detector = SoundDetector(settings.soundSensitivity) { level, loud ->
+        val detector = SoundDetector(soundSensitivity) { level, loud ->
             RuntimeStatus.soundDbfs = level
             if (loud) handler.post { onLoudSound() }
         }

@@ -51,3 +51,23 @@ object SoundDebug {
 
     private fun level(value: Double) = String.format(Locale.ROOT, "%.0f", value)
 }
+
+/** Pure hand-off of the microphone between the service's detector and the settings debug. */
+object SoundHandOff {
+    enum class Action { NONE, PAUSE, RESUME }
+
+    /**
+     * [running]: the service detector is running. [pausedBySettings]: the service stopped it because settings opened.
+     * Settings open -> pause a running detector. Settings closed -> resume only if it was paused by settings and the
+     * microphone is allowed for this service run.
+     */
+    fun next(settingsOpen: Boolean, soundEnabled: Boolean, running: Boolean, pausedBySettings: Boolean, micAllowed: Boolean): Action = when {
+        !soundEnabled -> Action.NONE
+        settingsOpen -> if (running) Action.PAUSE else Action.NONE
+        pausedBySettings && micAllowed -> Action.RESUME
+        else -> Action.NONE
+    }
+
+    /** A service start while settings is open must not open the microphone; it is resumed when settings closes. */
+    fun deferStart(settingsOpen: Boolean, soundEnabled: Boolean) = settingsOpen && soundEnabled
+}
