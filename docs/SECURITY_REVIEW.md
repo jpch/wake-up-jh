@@ -175,3 +175,27 @@ So the premise that SAW plus a visible overlay exempts the while-in-use camera/m
 **Overlay window properties:** `TYPE_APPLICATION_OVERLAY`, 24x24 dp, black at alpha 24/255 (about 9 %), top-start corner, `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE`, hidden from accessibility, title "Motion Wake — arranque". Changed from 1x1 px / alpha 1/255 to make it less likely that the surface is treated as invisible. AOSP tracks overlay UI (`Session.onWindowSurfaceVisibilityChanged` → `hasOverlayUi`) by surface visibility, not alpha, so a near-transparent window should count; **not verified on a device**. Alpha is far below the 0.8 maximum obscuring opacity for touches, and the window is not touchable, so it cannot intercept or obscure touches. It is shown for at most ~9 s after boot.
 
 No new permissions, components or exported surfaces. The overlay never reads input.
+
+### Boot sequence: invisible `BootStartActivity` (replaces the overlay-before-service sequence above)
+
+The overlay-before-service sequence in the previous section is **removed** (`BootOverlay`, `BootSequenceRunner` and `AppLauncher.launchFromBackground` deleted). It could not satisfy the while-in-use rule for camera/microphone foreground services.
+
+**Route used:** start the foreground service while one of our own activities is resumed (app in the foreground / top state). The receiver can start that activity from the background because it holds `SYSTEM_ALERT_WINDOW`.
+
+**Evidence (checked 2026-12-08):**
+
+- (a) BAL via SAW, API 29–37. Android docs ("Restrictions on starting activities from the background", "Activity security"): among the conditions that allow starting an activity from the background is "The app is granted the `SYSTEM_ALERT_WINDOW` permission by the user". AOSP `BackgroundActivityStartController` (branches `android15-release`, `android16-release` and `main`): `mCheckCallerHasSawPermission` allows the caller when `hasSystemAlertWindowPermission(...)`, with **no visible-overlay requirement**; it is in the caller chain for direct `startActivity` calls. The Android 15 note "Block non-visible windows from being considered for background activity launches" concerns windows counted as *visible windows*, not the SAW permission exemption. The Android 15 "visible overlay" requirement applies to background *foreground-service* starts (`FGS_SAW_RESTRICTIONS`), which this route no longer uses. So no overlay is needed for the BAL start, and `BootOverlay` was removed.
+- (b) While-in-use for an FGS started from a top activity that then finishes. Docs: "if your foreground service needs a while-in-use permission, you must call `Context.startForegroundService()` … while your app has a visible activity". AOSP `ActiveServices.shouldAllowFgsWhileInUsePermissionLocked` allows it when the caller uid state is `<= PROCESS_STATE_TOP` or `isUidForeground(callingUid)`. The result is stored on the `ServiceRecord` (`mAllowWiu_noBinding`) and is only recomputed while it is `REASON_DENIED`; it is reset when the service leaves the foreground (`resetFgsRestrictionLocked`). `OomAdjuster` grants `PROCESS_CAPABILITY_FOREGROUND_CAMERA/MICROPHONE` from that stored value while the service is foreground. So finishing the activity afterwards should not remove the camera/microphone capability. **Not verified on a device.**
+
+**New surface and why it is safe:**
+
+| Item | Design |
+|---|---|
+| `BootStartActivity` | `exported="false"`, no intent-filter, `excludeFromRecents`, `noHistory`, own `taskAffinity` (`app.wakeupjh.bootstart`), `singleInstance`, `Theme.Translucent.NoTitleBar`, no content view. Reads no extras, data or action. |
+| One-shot token | `BootStartToken` (in memory only). `BootReceiver` issues it right before `startActivity`; the activity consumes it once in `onResume`. Without a token (recents, task restore, any other start) it finishes immediately. If `startActivity` throws, the token is revoked and the old behaviour follows. |
+| Keyguard | No `showWhenLocked`, `turnScreenOn`, `requestDismissKeyguard` or related flags. `BOOT_COMPLETED` is delivered after the user unlocks. |
+| Service start | Only in `onResume`, after the token is consumed. Waits for `RuntimeStatus.foregroundStart` up to 3 s (main looper, polling 50 ms, deadline not reset on pause/resume). |
+| Chosen app | Launched from the visible activity via `AppLauncher.launch` (same validation and certificate pin as before), only on a real boot with a valid pinned choice. |
+| Failure | Service start refused or timed out: "retomar deteção" notification; the chosen app is still launched if planned. |
+
+Not verified on a device: the activity start from the boot receiver on Android 10–17, the while-in-use grant, and that the translucent activity is not noticeable.
