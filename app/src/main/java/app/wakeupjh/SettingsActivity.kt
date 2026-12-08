@@ -22,6 +22,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
@@ -54,6 +55,16 @@ class SettingsActivity : Activity(), LifecycleOwner {
     private lateinit var status: TextView
     private lateinit var previewView: PreviewView
     private lateinit var liveMotion: TextView
+    private lateinit var soundLive: TextView
+    private lateinit var soundMeter: ProgressBar
+    /** Sound debug: own detector while this screen is resumed. The level stays in these two fields only. */
+    private var soundDebug: SoundDetector? = null
+    @Volatile private var soundDebugDbfs = AudioLevel.SILENCE_DBFS
+    @Volatile private var soundDebugAt: Long? = null
+    private var soundDebugFailed = false
+    /** Cached result of validating the stored "open another app" package, refreshed on resume and after changes. */
+    private var launchTarget: String? = null
+    private var launchLabel: String? = null
     private val refreshers = mutableListOf<() -> Unit>()
     private val random = java.security.SecureRandom()
     /** Non-stream settings changed while this screen was open: the service restarts once, when leaving. */
@@ -67,6 +78,9 @@ class SettingsActivity : Activity(), LifecycleOwner {
     private var lastCalibrationAt = 0L
     /** This tablet's LAN address for the URL shown; read on resume, never stored. */
     private var tabletAddress: String? = null
+    private val soundRefresh = object : Runnable {
+        override fun run() { updateSoundDebug(); handler.postDelayed(this, 200) }
+    }
     private val refresh = object : Runnable {
         override fun run() {
             status.text = "${if (RuntimeStatus.running) "Em execução" else "Parado"} · ${RuntimeStatus.message}"
@@ -87,11 +101,12 @@ class SettingsActivity : Activity(), LifecycleOwner {
         settings.purgeRemovedBrokerSettings()
         settings.migrateLegacyThresholds()
         keyguard = getSystemService(KeyguardManager::class.java)
+        refreshLaunchTarget()
         contentLayout = LinearLayout(this).apply { filterTouchesWhenObscured = true; orientation = LinearLayout.VERTICAL; setPadding(0, dp(24), 0, dp(32)) }
         setContentView(ScrollView(this).apply { filterTouchesWhenObscured = true; addView(contentLayout) })
         LegacyAdminCleanup.run(this, settings)
         text("Motion Wake · 0.1.8", 24f, Color.BLACK)
-        text("Análise local da câmara (e, se ativado, do nível de som), sem gravar imagens nem áudio. Sem movimento, o ecrã fica preto ou desligado. Não bloqueia nem abre outra app.", 14f)
+        text("Análise local da câmara (e, se ativado, do nível de som), sem gravar imagens nem áudio. Sem movimento, o ecrã fica preto ou desligado. Não bloqueia nada e só abre outra app se a escolher em «Arranque».", 14f)
         status = text("", 14f)
 
         section("Permissões")
@@ -129,9 +144,13 @@ class SettingsActivity : Activity(), LifecycleOwner {
             settings.soundEnabled = on; applyChanges()
         }
         row("Sensibilidade do som", { soundSensitivitySummary(settings.soundSensitivity) }) {
-            slider("Sensibilidade do som", settings.soundSensitivity, ::soundSensitivitySummary) { settings.soundSensitivity = it; applyChanges() }
+            slider("Sensibilidade do som", settings.soundSensitivity, ::soundSensitivitySummary,
+                live = { value -> soundDebugLine(value) }) { settings.soundSensitivity = it; applyChanges() }
         }
-        note("Um som forte conta como movimento. Só o nível (dBFS) é calculado em memória: nunca grava, guarda nem envia áudio. Depois de reiniciar o tablet, o microfone só funciona após abrir a app (regra do Android 14+).")
+        soundMeter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0 }
+        contentLayout.addView(soundMeter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(16); rightMargin = dp(16); topMargin = dp(4) })
+        soundLive = text("", 14f)
+        note("Um som forte conta como movimento. Só o nível (dBFS) é calculado em memória: nunca grava, guarda nem envia áudio. Depois de reiniciar o tablet, o microfone só funciona após abrir a app (regra do Android 14+). O nível ao vivo acima só aparece com a deteção por som ligada e o microfone autorizado, enquanto estas definições estão abertas; a deteção em segundo plano fica em pausa para não usar o microfone duas vezes.")
 
         section("Ecrã")
         row("Repouso sem movimento", { if (settings.idleScreenOff) "Ecrã desligado" else "Ecrã preto" }) { chooseIdleMode() }
@@ -142,6 +161,13 @@ class SettingsActivity : Activity(), LifecycleOwner {
             }
         }
         note("O ecrã preto mantém o ecrã ligado, com uma camada preta e brilho mínimo. O ecrã desligado apaga mesmo o ecrã, encurtando o tempo até apagar nas definições do sistema e restaurando-o ao acordar; se Mostrar sobre outras apps estiver permitido, também tapa a app aberta. Serve para tablets sem bloqueio de ecrã. Não usa administrador do dispositivo. O Android pode manter barras, gestos e indicadores de privacidade por cima.")
+
+        section("Arranque")
+        switchRow("Arrancar automaticamente com o tablet", { if (settings.autoStartOnBoot) "Ligado · retoma a deteção depois de reiniciar" else "Desligado · inicie manualmente depois de reiniciar" }, { settings.autoStartOnBoot }) { settings.autoStartOnBoot = it }
+        row("Abrir outra app depois do arranque", { launchSummary() }) { chooseLaunchApp() }
+        row("Abrir agora (teste)", { "Abre já a app escolhida para confirmar que funciona" }) { testLaunch() }
+        row("Permissão para abrir a app", { launchPermissionSummary() }) { if (launchNeedsOverlay()) ManualPermissions.overlay(this) }
+        note("Depois de reiniciar o tablet, com a opção acima ligada e a deteção ativa, a Motion Wake traz a app escolhida (por exemplo o Home Assistant) para a frente. Só acontece no arranque, nunca ao acender o ecrã nem ao atualizar a app. Desde o Android 10 o sistema só deixa abrir uma app a partir do arranque se «Mostrar sobre outras apps» estiver permitido (a mesma permissão do ecrã preto). Se o Android impedir, nada acontece. Pacotes do Home Assistant: io.homeassistant.companion.android ou io.homeassistant.companion.android.minimal.")
 
         section("Stream para o Home Assistant")
         switchRow("Ativar stream RTSP", { streamSummary() }, { settings.streamEnabled }) { setStream(it) }
@@ -159,7 +185,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         }
         row("Endereço", { StreamCredentials.maskedUrl(settings.streamUser, tabletAddress ?: "TABLET_IP", RtspProtocol.PORT, RtspProtocol.PATH) }) { }
         note("H.264 1280×720 a 15 fps, porta ${RtspProtocol.PORT}, caminho ${RtspProtocol.PATH}. Só aceita clientes da rede local (endereços privados, por Wi-Fi ou Ethernet); autenticação Digest obrigatória; falhas repetidas bloqueiam o cliente temporariamente. O vídeo não é cifrado: use só numa rede de confiança. Com o stream ligado, a câmara transmite mesmo com o ecrã apagado. Enquanto estas definições estão abertas o stream fica em pausa (novos pedidos recebem 503).\n\ngo2rtc:\nstreams:\n  tablet: rtsp://user:pass@TABLET_IP:${RtspProtocol.PORT}${RtspProtocol.PATH}")
-        note("Depois de iniciar, volte à app que pretende mostrar. As definições não abrem essa app automaticamente. Num Android recente, poderá ter de iniciar manualmente após reiniciar o tablet.")
+        note("Depois de iniciar, volte à app que pretende mostrar (ou use «Abrir outra app depois do arranque»). Num Android recente, poderá ter de iniciar manualmente após reiniciar o tablet.")
     }
 
     private fun dp(value: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
@@ -209,7 +235,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         dialog.show()
         return dialog
     }
-    private fun slider(title: String, value: Int, label: (Int) -> String, onOk: (Int) -> Unit) {
+    private fun slider(title: String, value: Int, label: (Int) -> String, live: ((Int) -> String)? = null, onOk: (Int) -> Unit) {
         val caption = TextView(this).apply { textSize = 15f; setPadding(dp(24), dp(8), dp(24), 0); text = label(value) }
         val bar = SeekBar(this).apply {
             max = 100; progress = value; filterTouchesWhenObscured = true; setPadding(dp(24), dp(16), dp(24), dp(8))
@@ -219,9 +245,21 @@ class SettingsActivity : Activity(), LifecycleOwner {
                 override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
             })
         }
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(caption); addView(bar) }
-        show(AlertDialog.Builder(this).setTitle(title).setView(body)
+        val liveLine = live?.let { TextView(this).apply { textSize = 14f; setTextColor(Color.GRAY); setPadding(dp(24), dp(4), dp(24), dp(8)) } }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(caption); addView(bar); liveLine?.let { addView(it) } }
+        val dialog = show(AlertDialog.Builder(this).setTitle(title).setView(body)
             .setPositiveButton("OK") { _, _ -> onOk(bar.progress) }.setNegativeButton("Cancelar", null).create())
+        if (liveLine != null && live != null) {
+            // Re-evaluated against the slider position while it moves, so the effect is visible before pressing OK.
+            val tick = object : Runnable {
+                override fun run() {
+                    if (!dialog.isShowing) return
+                    liveLine.text = live(bar.progress)
+                    handler.postDelayed(this, 200)
+                }
+            }
+            handler.post(tick)
+        }
     }
     private fun choice(title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
         show(AlertDialog.Builder(this).setTitle(title)
@@ -270,6 +308,79 @@ class SettingsActivity : Activity(), LifecycleOwner {
         else -> "Ligado · ativo quando a deteção estiver em execução"
     }
 
+    private fun soundDebugLine(sensitivity: Int): String {
+        val at = soundDebugAt
+        return if (soundDebug == null || SoundDebug.isStale(at, SystemClock.elapsedRealtime())) "Som agora: a medir… (sem leitura)"
+        else SoundDebug.format(SoundDebug.reading(soundDebugDbfs, sensitivity))
+    }
+    /** Decides every 200 ms whether the debug detector should hold the microphone, and refreshes the live line. */
+    private fun updateSoundDebug() {
+        val state = SoundDebug.plan(settings.soundEnabled, granted(Manifest.permission.RECORD_AUDIO), RuntimeStatus.soundActive, soundDebugFailed)
+        if (state == SoundDebug.State.RUN) { if (soundDebug == null) startSoundDebug() } else stopSoundDebug()
+        val message = SoundDebug.message(if (soundDebugFailed && state == SoundDebug.State.RUN) SoundDebug.State.MICROPHONE_FAILED else state)
+        if (message != null) { soundLive.text = message; soundMeter.progress = 0; return }
+        val sensitivity = settings.soundSensitivity
+        soundLive.text = soundDebugLine(sensitivity)
+        soundMeter.progress = if (SoundDebug.isStale(soundDebugAt, SystemClock.elapsedRealtime())) 0 else SoundDebug.meterPercent(soundDebugDbfs)
+    }
+    private fun startSoundDebug() {
+        soundDebugAt = null
+        val detector = SoundDetector(settings.soundSensitivity) { level, _ ->
+            // Only the level, in memory. The wake decision is re-evaluated with the live sensitivity on display.
+            soundDebugDbfs = level
+            soundDebugAt = SystemClock.elapsedRealtime()
+        }
+        if (detector.start()) soundDebug = detector else soundDebugFailed = true
+    }
+    private fun stopSoundDebug() {
+        soundDebug?.stop()
+        soundDebug = null
+        soundDebugAt = null
+        soundDebugDbfs = AudioLevel.SILENCE_DBFS
+    }
+
+    private fun refreshLaunchTarget() {
+        val stored = settings.launchAppPackage
+        launchTarget = AppLauncher.resolve(this, stored)
+        launchLabel = launchTarget?.let { AppLauncher.label(this, it) }
+    }
+    private fun launchSummary(): String {
+        val stored = settings.launchAppPackage ?: return "Nenhuma"
+        val target = launchTarget ?: return "Indisponível · $stored · escolha outra app"
+        val label = launchLabel ?: target
+        return if (label == target) target else "$label · $target"
+    }
+    private fun launchNeedsOverlay() = Build.VERSION.SDK_INT >= 29 && launchTarget != null && !Settings.canDrawOverlays(this)
+    private fun launchPermissionSummary(): String = when {
+        launchTarget == null -> "Não necessária (nenhuma app escolhida)"
+        Build.VERSION.SDK_INT < 29 -> "Não necessária neste Android"
+        Settings.canDrawOverlays(this) -> "Permitido · Mostrar sobre outras apps"
+        else -> "Por autorizar · toque para abrir «Mostrar sobre outras apps»; sem isto o Android pode impedir a abertura no arranque"
+    }
+    private fun chooseLaunchApp() {
+        // Listing launcher apps can take a moment on a full tablet: keep it off the UI thread.
+        Thread {
+            val apps = AppLauncher.launchable(this)
+            runOnUiThread { if (!isFinishing && !isDestroyed) showLaunchPicker(apps) }
+        }.start()
+    }
+    private fun showLaunchPicker(apps: List<LaunchableApp>) {
+        val current = launchTarget
+        val options = listOf("Nenhuma") + apps.map { "${it.label}\n${it.packageName}" }
+        val selected = if (current == null) 0 else apps.indexOfFirst { it.packageName == current }.let { if (it < 0) -1 else it + 1 }
+        choice("Abrir depois do arranque", options, selected) { which ->
+            settings.launchAppPackage = if (which == 0) null else apps[which - 1].packageName
+            refreshLaunchTarget()
+            refreshPermissionStatus()
+            if (launchNeedsOverlay()) error("Para abrir a app no arranque, permita também «Mostrar sobre outras apps».")
+        }
+    }
+    private fun testLaunch() {
+        refreshLaunchTarget()
+        if (launchTarget == null) { error("Escolha primeiro uma app para abrir."); return }
+        if (!AppLauncher.launch(this, launchTarget)) error("Não foi possível abrir a app escolhida.")
+    }
+
     private fun refreshPermissionStatus() = refreshers.forEach { it() }
     private fun requestRuntimePermissions() {
         val permissions = mutableListOf(Manifest.permission.CAMERA)
@@ -280,6 +391,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshPermissionStatus()
         if (requestCode == 1) startCalibration()
+        if (requestCode == 2) soundDebugFailed = false
         if (requestCode == 2 || requestCode == 3) applyChanges(affectsStream = requestCode == 3)
     }
 
@@ -396,12 +508,17 @@ class SettingsActivity : Activity(), LifecycleOwner {
         super.onResume()
         registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         tabletAddress = RtspServer.localAddresses().firstOrNull()
+        refreshLaunchTarget()
         refreshPermissionStatus()
+        soundDebugFailed = false
+        handler.post(soundRefresh)
         LegacyAdminCleanup.run(this, settings)
         handler.post(refresh)
     }
     override fun onPause() {
         handler.removeCallbacks(refresh)
+        handler.removeCallbacks(soundRefresh)
+        stopSoundDebug()
         registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         super.onPause()
     }
