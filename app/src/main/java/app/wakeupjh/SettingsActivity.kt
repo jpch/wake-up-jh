@@ -62,6 +62,11 @@ class SettingsActivity : Activity(), LifecycleOwner {
     @Volatile private var soundDebugDbfs = AudioLevel.SILENCE_DBFS
     @Volatile private var soundDebugAt: Long? = null
     private var soundDebugFailed = false
+    /** Sound preferences cached while this screen is resumed (read from the encrypted prefs on resume and when changed). */
+    private var soundEnabledCached = false
+    private var soundSensitivityCached = AudioLevel.DEFAULT_SENSITIVITY
+    /** Status of the stored "open another app" choice, including the certificate pin. */
+    private var launchStatus = LaunchStatus.NONE
     /** Cached result of validating the stored "open another app" package, refreshed on resume and after changes. */
     private var launchTarget: String? = null
     private var launchLabel: String? = null
@@ -101,6 +106,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         settings.purgeRemovedBrokerSettings()
         settings.migrateLegacyThresholds()
         keyguard = getSystemService(KeyguardManager::class.java)
+        refreshSoundCache()
         refreshLaunchTarget()
         contentLayout = LinearLayout(this).apply { filterTouchesWhenObscured = true; orientation = LinearLayout.VERTICAL; setPadding(0, dp(24), 0, dp(32)) }
         setContentView(ScrollView(this).apply { filterTouchesWhenObscured = true; addView(contentLayout) })
@@ -139,13 +145,13 @@ class SettingsActivity : Activity(), LifecycleOwner {
         }
 
         section("Deteção por som")
-        switchRow("Ativar deteção por som", { soundSummary() }, { settings.soundEnabled }) { on ->
+        switchRow("Ativar deteção por som", { soundSummary() }, { soundEnabledCached }) { on ->
             if (on && !granted(Manifest.permission.RECORD_AUDIO)) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
-            settings.soundEnabled = on; applyChanges()
+            settings.soundEnabled = on; refreshSoundCache(); applyChanges()
         }
-        row("Sensibilidade do som", { soundSensitivitySummary(settings.soundSensitivity) }) {
-            slider("Sensibilidade do som", settings.soundSensitivity, ::soundSensitivitySummary,
-                live = { value -> soundDebugLine(value) }) { settings.soundSensitivity = it; applyChanges() }
+        row("Sensibilidade do som", { soundSensitivitySummary(soundSensitivityCached) }) {
+            slider("Sensibilidade do som", soundSensitivityCached, ::soundSensitivitySummary,
+                live = { value -> soundDebugLine(value) }) { settings.soundSensitivity = it; refreshSoundCache(); applyChanges() }
         }
         soundMeter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0 }
         contentLayout.addView(soundMeter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(16); rightMargin = dp(16); topMargin = dp(4) })
@@ -163,10 +169,11 @@ class SettingsActivity : Activity(), LifecycleOwner {
         note("O ecrã preto mantém o ecrã ligado, com uma camada preta e brilho mínimo. O ecrã desligado apaga mesmo o ecrã, encurtando o tempo até apagar nas definições do sistema e restaurando-o ao acordar; se Mostrar sobre outras apps estiver permitido, também tapa a app aberta. Serve para tablets sem bloqueio de ecrã. Não usa administrador do dispositivo. O Android pode manter barras, gestos e indicadores de privacidade por cima.")
 
         section("Arranque")
-        switchRow("Arrancar automaticamente com o tablet", { if (settings.autoStartOnBoot) "Ligado · retoma a deteção depois de reiniciar" else "Desligado · inicie manualmente depois de reiniciar" }, { settings.autoStartOnBoot }) { settings.autoStartOnBoot = it }
+        switchRow("Arrancar automaticamente com o tablet", { if (settings.autoStartOnBoot) "Ligado · retoma a deteção depois de reiniciar ou atualizar" else "Desligado · inicie manualmente depois de reiniciar ou atualizar" }, { settings.autoStartOnBoot }) { settings.autoStartOnBoot = it }
         row("Abrir outra app depois do arranque", { launchSummary() }) { chooseLaunchApp() }
         row("Abrir agora (teste)", { "Abre já a app escolhida para confirmar que funciona" }) { testLaunch() }
         row("Permissão para abrir a app", { launchPermissionSummary() }) { if (launchNeedsOverlay()) ManualPermissions.overlay(this) }
+        row("Última abertura no arranque", { bootLaunchSummary() }) { }
         note("Depois de reiniciar o tablet, com a opção acima ligada e a deteção ativa, a Motion Wake traz a app escolhida (por exemplo o Home Assistant) para a frente. Só acontece no arranque, nunca ao acender o ecrã nem ao atualizar a app. Desde o Android 10 o sistema só deixa abrir uma app a partir do arranque se «Mostrar sobre outras apps» estiver permitido (a mesma permissão do ecrã preto). Se o Android impedir, nada acontece. Pacotes do Home Assistant: io.homeassistant.companion.android ou io.homeassistant.companion.android.minimal.")
 
         section("Stream para o Home Assistant")
@@ -232,6 +239,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
     /** Dialog windows are separate windows: they need their own FLAG_SECURE. */
     private fun show(dialog: AlertDialog): AlertDialog {
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.window?.decorView?.filterTouchesWhenObscured = true
         dialog.show()
         return dialog
     }
@@ -297,7 +305,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         "$value · acende com ${"%.1f".format(Sensitivity.wakeThreshold(value) * 100)}% da imagem alterada, mantém com ${"%.1f".format(Sensitivity.keepThreshold(value) * 100)}%"
     private fun soundSensitivitySummary(value: Int) = "$value · reage a partir de ${"%.0f".format(AudioLevel.thresholdDbfs(value))} dBFS"
     private fun soundSummary(): String = when {
-        !settings.soundEnabled -> "Desligada"
+        !soundEnabledCached -> "Desligada"
         RuntimeStatus.soundActive -> "Nível atual: ${"%.0f".format(RuntimeStatus.soundDbfs)} dBFS"
         RuntimeStatus.soundMessage.isNotEmpty() -> RuntimeStatus.soundMessage
         else -> "Ligada · ativa quando a deteção estiver em execução"
@@ -315,17 +323,19 @@ class SettingsActivity : Activity(), LifecycleOwner {
     }
     /** Decides every 200 ms whether the debug detector should hold the microphone, and refreshes the live line. */
     private fun updateSoundDebug() {
-        val state = SoundDebug.plan(settings.soundEnabled, granted(Manifest.permission.RECORD_AUDIO), RuntimeStatus.soundActive, soundDebugFailed)
+        // A detector whose capture thread ended on its own (microphone lost) is dropped and reported.
+        soundDebug?.let { if (!it.isRunning) { it.stop(); soundDebug = null; soundDebugFailed = true } }
+        val state = SoundDebug.plan(soundEnabledCached, granted(Manifest.permission.RECORD_AUDIO), RuntimeStatus.soundActive, soundDebugFailed)
         if (state == SoundDebug.State.RUN) { if (soundDebug == null) startSoundDebug() } else stopSoundDebug()
         val message = SoundDebug.message(if (soundDebugFailed && state == SoundDebug.State.RUN) SoundDebug.State.MICROPHONE_FAILED else state)
         if (message != null) { soundLive.text = message; soundMeter.progress = 0; return }
-        val sensitivity = settings.soundSensitivity
+        val sensitivity = soundSensitivityCached
         soundLive.text = soundDebugLine(sensitivity)
         soundMeter.progress = if (SoundDebug.isStale(soundDebugAt, SystemClock.elapsedRealtime())) 0 else SoundDebug.meterPercent(soundDebugDbfs)
     }
     private fun startSoundDebug() {
         soundDebugAt = null
-        val detector = SoundDetector(settings.soundSensitivity) { level, _ ->
+        val detector = SoundDetector { level ->
             // Only the level, in memory. The wake decision is re-evaluated with the live sensitivity on display.
             soundDebugDbfs = level
             soundDebugAt = SystemClock.elapsedRealtime()
@@ -339,16 +349,25 @@ class SettingsActivity : Activity(), LifecycleOwner {
         soundDebugDbfs = AudioLevel.SILENCE_DBFS
     }
 
+    private fun refreshSoundCache() {
+        soundEnabledCached = settings.soundEnabled
+        soundSensitivityCached = settings.soundSensitivity
+    }
+
     private fun refreshLaunchTarget() {
         val stored = settings.launchAppPackage
-        launchTarget = AppLauncher.resolve(this, stored)
-        launchLabel = launchTarget?.let { AppLauncher.label(this, it) }
+        launchStatus = AppLauncher.status(this, stored, settings.launchAppCertPin)
+        launchTarget = if (launchStatus == LaunchStatus.READY) stored else null
+        launchLabel = launchTarget?.let { AppLauncher.lookup(this, it)?.label }
     }
     private fun launchSummary(): String {
         val stored = settings.launchAppPackage ?: return "Nenhuma"
-        val target = launchTarget ?: return "Indisponível · $stored · escolha outra app"
-        val label = launchLabel ?: target
-        return if (label == target) target else "$label · $target"
+        return when (launchStatus) {
+            LaunchStatus.READY -> (launchLabel ?: stored).let { if (it == stored) stored else "$it · $stored" }
+            LaunchStatus.CHANGED -> "A app mudou · $stored · escolha-a de novo"
+            LaunchStatus.UNPINNED -> "Sem verificação da assinatura · $stored · escolha-a de novo"
+            else -> "Indisponível · $stored · escolha outra app"
+        }
     }
     private fun launchNeedsOverlay() = Build.VERSION.SDK_INT >= 29 && launchTarget != null && !Settings.canDrawOverlays(this)
     private fun launchPermissionSummary(): String = when {
@@ -361,7 +380,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         // Listing launcher apps can take a moment on a full tablet: keep it off the UI thread.
         Thread {
             val apps = AppLauncher.launchable(this)
-            runOnUiThread { if (!isFinishing && !isDestroyed) showLaunchPicker(apps) }
+            runOnUiThread { if (!isFinishing && !isDestroyed && registry.currentState.isAtLeast(Lifecycle.State.STARTED)) showLaunchPicker(apps) }
         }.start()
     }
     private fun showLaunchPicker(apps: List<LaunchableApp>) {
@@ -369,7 +388,13 @@ class SettingsActivity : Activity(), LifecycleOwner {
         val options = listOf("Nenhuma") + apps.map { "${it.label}\n${it.packageName}" }
         val selected = if (current == null) 0 else apps.indexOfFirst { it.packageName == current }.let { if (it < 0) -1 else it + 1 }
         choice("Abrir depois do arranque", options, selected) { which ->
-            settings.launchAppPackage = if (which == 0) null else apps[which - 1].packageName
+            if (which == 0) settings.setLaunchChoice(null, null)
+            else {
+                val pkg = apps[which - 1].packageName
+                val pin = CertPin.encode(AppLauncher.signingDigests(this, pkg))
+                if (pin == null) { error("Não foi possível verificar a assinatura dessa app; não foi escolhida."); return@choice }
+                settings.setLaunchChoice(pkg, pin)
+            }
             refreshLaunchTarget()
             refreshPermissionStatus()
             if (launchNeedsOverlay()) error("Para abrir a app no arranque, permita também «Mostrar sobre outras apps».")
@@ -377,8 +402,18 @@ class SettingsActivity : Activity(), LifecycleOwner {
     }
     private fun testLaunch() {
         refreshLaunchTarget()
-        if (launchTarget == null) { error("Escolha primeiro uma app para abrir."); return }
-        if (!AppLauncher.launch(this, launchTarget)) error("Não foi possível abrir a app escolhida.")
+        when (launchStatus) {
+            LaunchStatus.NONE -> error("Escolha primeiro uma app para abrir.")
+            LaunchStatus.CHANGED -> error("A app mudou desde que a escolheu. Escolha-a de novo.")
+            LaunchStatus.UNPINNED -> error("A app escolhida não tem verificação da assinatura. Escolha-a de novo.")
+            LaunchStatus.UNAVAILABLE -> error("A app escolhida já não está disponível.")
+            LaunchStatus.READY -> if (!AppLauncher.launch(this, settings.launchChoice())) error("Não foi possível abrir a app escolhida.")
+        }
+    }
+    private fun bootLaunchSummary(): String = when (RuntimeStatus.bootLaunch) {
+        BootLaunchResult.NOT_ATTEMPTED -> "Sem tentativa desde que a Motion Wake está em execução"
+        BootLaunchResult.REQUESTED -> "Pedida ao Android (o Android pode recusá-la sem avisar)"
+        BootLaunchResult.FAILED -> "Não foi possível abrir a app"
     }
 
     private fun refreshPermissionStatus() = refreshers.forEach { it() }
@@ -508,6 +543,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         super.onResume()
         registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         tabletAddress = RtspServer.localAddresses().firstOrNull()
+        refreshSoundCache()
         refreshLaunchTarget()
         refreshPermissionStatus()
         soundDebugFailed = false

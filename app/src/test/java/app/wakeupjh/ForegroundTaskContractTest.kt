@@ -192,3 +192,20 @@ class ForegroundTaskContractTest {
         assertTrue(service.contains("cameraReady = cameraState.type"))
     }
 }
+
+/** Security review L-2: legacy admin cleanup runs before any auto-start early return, as in v0.1.7. */
+class BootCleanupOrderContractTest {
+    @Test fun cleanupRunsBeforeTheAutoStartDecision() {
+        val boot = java.io.File("src/main/java/app/wakeupjh/BootReceiver.kt").readText()
+        val body = boot.substringAfter("override fun onReceive(")
+        val cleanup = body.indexOf("LegacyAdminCleanup.run(context, settings)")
+        val autoStart = body.indexOf("autoStartOnBoot")
+        assertTrue(cleanup >= 0 && autoStart >= 0)
+        assertTrue("cleanup must precede the first autoStartOnBoot read", cleanup < autoStart)
+        assertFalse(Regex("if \\(!settings\\.autoStartOnBoot\\) return").containsMatchIn(body))
+    }
+    @Test fun dialogsIgnoreTouchesWhenObscured() {
+        val show = java.io.File("src/main/java/app/wakeupjh/SettingsActivity.kt").readText().substringAfter("private fun show(dialog: AlertDialog)").substringBefore("}\n")
+        assertTrue(show.contains("dialog.window?.decorView?.filterTouchesWhenObscured = true"))
+    }
+}
