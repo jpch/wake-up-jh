@@ -63,6 +63,9 @@ class MotionService : LifecycleService() {
     private var lastFrameAt = Long.MIN_VALUE
     private var detector = MotionDetector()
     private var sound: SoundDetector? = null
+    /** Whether this service run may use the microphone (permission and foreground type), kept to resume after settings closes. */
+    private var micAllowed = false
+    private var soundPausedBySettings = false
     private var lastLoudAt = Long.MIN_VALUE
     private var rtsp: RtspServer? = null
     private var streamEncoder: StreamEncoder? = null
@@ -88,6 +91,7 @@ class MotionService : LifecycleService() {
             applyDisplayLock()
             keepOn.tick(now)
             rtsp?.paused = RuntimeStatus.settingsOpen
+            syncSoundWithSettings()
             handler.postDelayed(this, 1000)
         }
     }
@@ -179,7 +183,26 @@ class MotionService : LifecycleService() {
         if (destroyed) return
         getSystemService(NotificationManager::class.java).notify(1, notification(RuntimeStatus.streamActive))
     }
+    /**
+     * Settings runs its own live level display on the microphone, so this detector stops while settings is open
+     * (the camera works the same way) and resumes when it closes. Never two readers at once.
+     */
+    private fun syncSoundWithSettings() {
+        if (!settings.soundEnabled) return
+        if (RuntimeStatus.settingsOpen) {
+            val running = sound ?: return
+            running.stop(); sound = null
+            soundPausedBySettings = true
+            RuntimeStatus.soundActive = false
+            RuntimeStatus.soundMessage = "Em pausa enquanto as definições estão abertas."
+            updateNotification()
+        } else if (soundPausedBySettings && micAllowed) {
+            soundPausedBySettings = false
+            startSound(true)
+        }
+    }
     private fun startSound(allowed: Boolean) {
+        micAllowed = allowed
         RuntimeStatus.soundActive = false
         RuntimeStatus.soundDbfs = AudioLevel.SILENCE_DBFS
         RuntimeStatus.soundMessage = ""
