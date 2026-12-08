@@ -37,6 +37,17 @@ object RuntimeStatus {
     @Volatile var message = "Parado"
     /** Settings is in the foreground: it owns the camera for calibration; background detection pauses. */
     @Volatile var settingsOpen = false
+        set(value) {
+            field = value
+            settingsOpenListener?.invoke()
+        }
+    /** Called (on the caller's thread) whenever [settingsOpen] changes, so the service can hand over the microphone at once. */
+    @Volatile var settingsOpenListener: (() -> Unit)? = null
+    /**
+     * L-5: true once the service has stopped its own sound detector because settings is open (or has no detector to
+     * stop). The settings debug opens the microphone only when this is true, so the two never overlap.
+     */
+    @Volatile var serviceMicReleased = true // true while no service runs
     @Volatile var soundActive = false
     @Volatile var soundMessage = ""
     @Volatile var soundDbfs = AudioLevel.SILENCE_DBFS
@@ -107,6 +118,10 @@ class MotionService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         settings = AppSettings(this)
+        RuntimeStatus.settingsOpenListener = {
+            // Settings opened or closed: hand the microphone over now instead of at the next 1 s tick.
+            handler.post { if (!destroyed && started) syncSoundWithSettings() }
+        }
         settings.purgeRemovedBrokerSettings()
         settings.migrateLegacyThresholds()
         screenOffTimeout = ScreenOffTimeout.from(this, settings)
@@ -147,6 +162,7 @@ class MotionService : LifecycleService() {
                 if (Build.VERSION.SDK_INT >= 30) startForeground(1, notification(RuntimeStatus.streamActive), foregroundType)
                 else startForeground(1, notification(RuntimeStatus.streamActive))
             } catch (_: RuntimeException) { /* already foreground with this type */ }
+            reconcileSoundOnRepeatedStart()
             return START_STICKY
         }
         val wantMic = soundEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -170,12 +186,14 @@ class MotionService : LifecycleService() {
         }
         started = true
         RuntimeStatus.running = true
+        RuntimeStatus.serviceMicReleased = false
         RuntimeStatus.frames = 0
         state = ScreenState(settings.idleSeconds * 1000L, Sensitivity.wakeThreshold(settings.sensitivity), Sensitivity.keepThreshold(settings.sensitivity))
         state.command(true, SystemClock.elapsedRealtime())
         keepOn.start(SystemClock.elapsedRealtime())
         handler.post(tick)
         startSound(micAllowed)
+        updateReleasedFlag()
         startStream()
         openCamera()
         return START_STICKY
@@ -200,17 +218,65 @@ class MotionService : LifecycleService() {
         when (SoundHandOff.next(RuntimeStatus.settingsOpen, soundEnabled, sound != null, soundPausedBySettings, micAllowed)) {
             SoundHandOff.Action.NONE -> Unit
             SoundHandOff.Action.PAUSE -> {
-                sound?.stop(); sound = null
+                stopOwnSound()
                 soundPausedBySettings = true
-                RuntimeStatus.soundActive = false
                 RuntimeStatus.soundMessage = "Em pausa enquanto as definições estão abertas."
                 updateNotification()
             }
             SoundHandOff.Action.RESUME -> {
                 soundPausedBySettings = false
-                startSound(true)
+                // The microphone type may be missing if sound was switched on while settings was open; settings is visible now.
+                if (!micAllowed) micAllowed = ensureMicrophoneForegroundType()
+                startSound(micAllowed)
             }
+            else -> Unit
         }
+        updateReleasedFlag()
+    }
+
+    /**
+     * L-4: repeated start requests re-read the sound preference (top of [onStartCommand]). A running detector is stopped
+     * when sound was switched off or the microphone is no longer allowed; a wanted detector is started when settings is closed.
+     */
+    private fun reconcileSoundOnRepeatedStart() {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!soundEnabled) micAllowed = false
+        else if (granted && !micAllowed && !RuntimeStatus.settingsOpen) micAllowed = ensureMicrophoneForegroundType()
+        when (SoundHandOff.reconcile(soundEnabled, micAllowed, sound != null, RuntimeStatus.settingsOpen, soundPausedBySettings)) {
+            SoundHandOff.Action.STOP -> {
+                stopOwnSound()
+                soundPausedBySettings = false
+                if (!soundEnabled) RuntimeStatus.soundMessage = ""
+                updateNotification()
+            }
+            SoundHandOff.Action.START -> startSound(true)
+            else -> Unit
+        }
+        // Sound switched on while settings is open: the service stays off the microphone and resumes when settings closes.
+        if (soundEnabled && granted && RuntimeStatus.settingsOpen && sound == null) soundPausedBySettings = true
+        updateReleasedFlag()
+    }
+
+    /** Adds the microphone foreground-service type if it is missing. Returns false when Android refuses it. */
+    private fun ensureMicrophoneForegroundType(): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return true
+        if (foregroundType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE != 0) return true
+        return try {
+            startForeground(1, notification(RuntimeStatus.streamActive), foregroundType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            foregroundType = foregroundType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            true
+        } catch (_: RuntimeException) { false }
+    }
+
+    private fun stopOwnSound() {
+        sound?.stop(); sound = null
+        RuntimeStatus.soundActive = false
+        RuntimeStatus.soundDbfs = AudioLevel.SILENCE_DBFS
+    }
+
+    /** Settings may use the microphone only when the service is not running or holds no detector while settings is open. */
+    private fun updateReleasedFlag() {
+        RuntimeStatus.serviceMicReleased = RuntimeStatus.settingsOpen && sound == null
     }
     private fun startSound(allowed: Boolean) {
         micAllowed = allowed
@@ -407,6 +473,8 @@ class MotionService : LifecycleService() {
     }
     override fun onDestroy() {
         destroyed = true
+        RuntimeStatus.settingsOpenListener = null
+        RuntimeStatus.serviceMicReleased = true
         RuntimeStatus.running = false
         handler.removeCallbacksAndMessages(null)
         unbindOwn()

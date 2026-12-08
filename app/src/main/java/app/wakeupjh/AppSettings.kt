@@ -18,13 +18,9 @@ class AppSettings(context: Context) {
     var autoStartOnBoot: Boolean
         get() = preferences.getBoolean("auto_start_boot", true)
         set(value) { preferences.edit().putBoolean("auto_start_boot", value).apply() }
-    var launchAppPackage: String?
+    /** Read-only: written only through [setLaunchChoice], which also stores the signing-certificate pin. */
+    val launchAppPackage: String?
         get() = preferences.getString("launch_app", null)
-        set(value) {
-            val name = value?.trim()?.takeIf { it.isNotEmpty() }
-            require(name == null || (LaunchTarget.wellFormed(name) && name != ownPackage)) { "Not a launchable package name" }
-            setLaunchChoice(name, null)
-        }
     /** SHA-256 pin of the chosen app's signing certificates, stored with [launchAppPackage] in the same encrypted prefs. */
     val launchAppCertPin: String?
         get() = preferences.getString("launch_app_cert", null)

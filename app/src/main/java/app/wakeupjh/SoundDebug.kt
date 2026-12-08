@@ -54,7 +54,7 @@ object SoundDebug {
 
 /** Pure hand-off of the microphone between the service's detector and the settings debug. */
 object SoundHandOff {
-    enum class Action { NONE, PAUSE, RESUME }
+    enum class Action { NONE, PAUSE, RESUME, START, STOP }
 
     /**
      * [running]: the service detector is running. [pausedBySettings]: the service stopped it because settings opened.
@@ -70,4 +70,28 @@ object SoundHandOff {
 
     /** A service start while settings is open must not open the microphone; it is resumed when settings closes. */
     fun deferStart(settingsOpen: Boolean, soundEnabled: Boolean) = settingsOpen && soundEnabled
+
+    /**
+     * L-4: a repeated start request re-reads the sound preference. Stop a running detector when sound was switched off
+     * or the microphone is no longer allowed; start it when it is wanted, allowed, not running and settings is closed.
+     * A detector paused by settings is resumed by [next] when settings closes.
+     */
+    fun reconcile(soundEnabled: Boolean, micAllowed: Boolean, running: Boolean, settingsOpen: Boolean, pausedBySettings: Boolean): Action = when {
+        running && (!soundEnabled || !micAllowed) -> Action.STOP
+        !running && soundEnabled && micAllowed && !settingsOpen && !pausedBySettings -> Action.START
+        else -> Action.NONE
+    }
+
+    /**
+     * L-5: the settings debug may open the microphone only when the service is not running, or the service has
+     * confirmed it released the microphone. After [RELEASE_WAIT_MS] without that confirmation it gives up and
+     * reports the microphone as unavailable rather than opening it twice.
+     */
+    const val RELEASE_WAIT_MS = 2_000L
+    enum class Gate { START, WAIT, TIMED_OUT }
+    fun gate(serviceRunning: Boolean, serviceReleasedMic: Boolean, waitedMs: Long): Gate = when {
+        !serviceRunning || serviceReleasedMic -> Gate.START
+        waitedMs < RELEASE_WAIT_MS -> Gate.WAIT
+        else -> Gate.TIMED_OUT
+    }
 }

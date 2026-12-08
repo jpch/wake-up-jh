@@ -209,3 +209,29 @@ class BootCleanupOrderContractTest {
         assertTrue(show.contains("dialog.window?.decorView?.filterTouchesWhenObscured = true"))
     }
 }
+
+/** Security delta L-4/L-5 and the Info: repeated start reconciles sound; settings notifies the service; no unused setter. */
+class SoundOwnershipContractTest {
+    private fun source(name: String) = java.io.File("src/main/java/app/wakeupjh/$name.kt").readText()
+    @Test fun repeatedStartReconcilesTheSoundDetector() {
+        val service = source("MotionService")
+        val branch = service.substringAfter("if (started) {").substringBefore("val wantMic")
+        assertTrue(branch.contains("reconcileSoundOnRepeatedStart()"))
+    }
+    @Test fun settingsOpenChangeNotifiesTheServiceImmediately() {
+        val service = source("MotionService")
+        assertTrue(service.contains("RuntimeStatus.settingsOpenListener = {"))
+        assertTrue(service.contains("handler.post { if (!destroyed && started) syncSoundWithSettings() }"))
+        assertTrue(source("SettingsActivity").contains("RuntimeStatus.settingsOpen = true"))
+        val status = service.substringAfter("object RuntimeStatus {").substringBefore("\n}")
+        assertTrue(status.contains("settingsOpenListener?.invoke()"))
+    }
+    @Test fun debugWaitsForTheServiceToConfirmRelease() {
+        assertTrue(source("SettingsActivity").contains("SoundHandOff.gate(RuntimeStatus.running, RuntimeStatus.serviceMicReleased"))
+    }
+    @Test fun launchAppPackageHasNoSetter() {
+        val settings = source("AppSettings")
+        assertTrue(settings.contains("val launchAppPackage: String?"))
+        assertFalse(settings.contains("var launchAppPackage"))
+    }
+}

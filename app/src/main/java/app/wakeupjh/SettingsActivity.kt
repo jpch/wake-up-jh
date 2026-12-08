@@ -62,6 +62,9 @@ class SettingsActivity : Activity(), LifecycleOwner {
     @Volatile private var soundDebugDbfs = AudioLevel.SILENCE_DBFS
     @Volatile private var soundDebugAt: Long? = null
     private var soundDebugFailed = false
+    /** When the debug first found the service still holding the microphone (bounded wait, L-5). */
+    private var waitingForReleaseSince: Long? = null
+    private var releaseTimedOut = false
     /** Sound preferences cached while this screen is resumed (read from the encrypted prefs on resume and when changed). */
     private var soundEnabledCached = false
     private var soundSensitivityCached = AudioLevel.DEFAULT_SENSITIVITY
@@ -325,7 +328,18 @@ class SettingsActivity : Activity(), LifecycleOwner {
     private fun updateSoundDebug() {
         // A detector whose capture thread ended on its own (microphone lost) is dropped and reported.
         soundDebug?.let { if (!it.isRunning) { it.stop(); soundDebug = null; soundDebugFailed = true } }
-        val state = SoundDebug.plan(soundEnabledCached, granted(Manifest.permission.RECORD_AUDIO), RuntimeStatus.soundActive, soundDebugFailed)
+        var state = SoundDebug.plan(soundEnabledCached, granted(Manifest.permission.RECORD_AUDIO), RuntimeStatus.soundActive, soundDebugFailed)
+        // L-5: never open the microphone until the service confirms it released its own detector; give up after a bound.
+        if (state == SoundDebug.State.RUN) {
+            val now = SystemClock.elapsedRealtime()
+            // The bound starts when the debug first wants the microphone; later attempts do not restart it.
+            val since = waitingForReleaseSince ?: now.also { waitingForReleaseSince = it }
+            when (SoundHandOff.gate(RuntimeStatus.running, RuntimeStatus.serviceMicReleased, now - since)) {
+                SoundHandOff.Gate.START -> { waitingForReleaseSince = null; releaseTimedOut = false }
+                SoundHandOff.Gate.WAIT -> state = SoundDebug.State.WAITING_FOR_SERVICE
+                SoundHandOff.Gate.TIMED_OUT -> { releaseTimedOut = true; state = SoundDebug.State.MICROPHONE_FAILED }
+            }
+        } else waitingForReleaseSince = null
         if (state == SoundDebug.State.RUN) { if (soundDebug == null) startSoundDebug() } else stopSoundDebug()
         val message = SoundDebug.message(if (soundDebugFailed && state == SoundDebug.State.RUN) SoundDebug.State.MICROPHONE_FAILED else state)
         if (message != null) { soundLive.text = message; soundMeter.progress = 0; return }
