@@ -10,9 +10,6 @@ import android.media.MediaRecorder
  * and overwritten by the next read. Nothing is recorded to a file, encoded, kept or sent.
  */
 class SoundDetector(private val sensitivity: Int, private val onLevel: (Double, Boolean) -> Unit) {
-    /** Level only, for the settings debug: the caller applies the live sensitivity itself. */
-    constructor(onLevelOnly: (Double) -> Unit) : this(0, { level, _ -> onLevelOnly(level) })
-
     @Volatile private var running = false
     private var thread: Thread? = null
     /** False once the capture thread has ended (stopped, or the microphone failed), even if [stop] was not called. */

@@ -57,14 +57,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
     private lateinit var liveMotion: TextView
     private lateinit var soundLive: TextView
     private lateinit var soundMeter: ProgressBar
-    /** Sound debug: own detector while this screen is resumed. The level stays in these two fields only. */
-    private var soundDebug: SoundDetector? = null
-    @Volatile private var soundDebugDbfs = AudioLevel.SILENCE_DBFS
-    @Volatile private var soundDebugAt: Long? = null
-    private var soundDebugFailed = false
-    /** When the debug first found the service still holding the microphone (bounded wait, L-5). */
-    private var waitingForReleaseSince: Long? = null
-    private var releaseTimedOut = false
+    /** Sound debug mirrors the service detector's level (RuntimeStatus); it never opens the microphone itself. */
     /** Sound preferences cached while this screen is resumed (read from the encrypted prefs on resume and when changed). */
     private var soundEnabledCached = false
     private var soundSensitivityCached = AudioLevel.DEFAULT_SENSITIVITY
@@ -150,16 +143,18 @@ class SettingsActivity : Activity(), LifecycleOwner {
         section("Deteção por som")
         switchRow("Ativar deteção por som", { soundSummary() }, { soundEnabledCached }) { on ->
             if (on && !granted(Manifest.permission.RECORD_AUDIO)) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
-            settings.soundEnabled = on; refreshSoundCache(); applyChanges()
+            settings.soundEnabled = on; refreshSoundCache()
+            // Applied live in the running service. This screen is visible, so the service may add the microphone type.
+            notifySoundSettings(visible = true)
         }
         row("Sensibilidade do som", { soundSensitivitySummary(soundSensitivityCached) }) {
             slider("Sensibilidade do som", soundSensitivityCached, ::soundSensitivitySummary,
-                live = { value -> soundDebugLine(value) }) { settings.soundSensitivity = it; refreshSoundCache(); applyChanges() }
+                live = { value -> soundDebugLine(value) }) { settings.soundSensitivity = it; refreshSoundCache(); notifySoundSettings(visible = true) }
         }
         soundMeter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0 }
         contentLayout.addView(soundMeter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(16); rightMargin = dp(16); topMargin = dp(4) })
         soundLive = text("", 14f)
-        note("Um som forte conta como movimento. Só o nível (dBFS) é calculado em memória: nunca grava, guarda nem envia áudio. Depois de reiniciar o tablet, o microfone só funciona após abrir a app (regra do Android 14+). O nível ao vivo acima só aparece com a deteção por som ligada e o microfone autorizado, enquanto estas definições estão abertas; a deteção em segundo plano fica em pausa para não usar o microfone duas vezes.")
+        note("Um som forte conta como movimento. Só o nível (dBFS) é calculado em memória: nunca grava, guarda nem envia áudio. Depois de reiniciar o tablet, o microfone só funciona após abrir a app (regra do Android 14+). O nível ao vivo acima só aparece com a deteção por som ligada e o microfone autorizado, enquanto estas definições estão abertas; o nível mostrado é o do próprio serviço, que mantém o microfone sempre aberto enquanto a deteção por som está ligada.")
 
         section("Ecrã")
         row("Repouso sem movimento", { if (settings.idleScreenOff) "Ecrã desligado" else "Ecrã preto" }) { chooseIdleMode() }
@@ -319,48 +314,24 @@ class SettingsActivity : Activity(), LifecycleOwner {
         else -> "Ligado · ativo quando a deteção estiver em execução"
     }
 
+    private fun debugState(): SoundDebug.State =
+        SoundDebug.state(soundEnabledCached, RuntimeStatus.running, RuntimeStatus.soundActive, RuntimeStatus.soundLevelAt, SystemClock.elapsedRealtime())
+
     private fun soundDebugLine(sensitivity: Int): String {
-        val at = soundDebugAt
-        return if (soundDebug == null || SoundDebug.isStale(at, SystemClock.elapsedRealtime())) "Som agora: a medir… (sem leitura)"
-        else SoundDebug.format(SoundDebug.reading(soundDebugDbfs, sensitivity))
+        val state = debugState()
+        return SoundDebug.message(state) ?: SoundDebug.format(SoundDebug.reading(RuntimeStatus.soundDbfs, sensitivity))
     }
-    /** Decides every 200 ms whether the debug detector should hold the microphone, and refreshes the live line. */
+    /** Refreshes the live line every 200 ms from the service's in-memory level. */
     private fun updateSoundDebug() {
-        // A detector whose capture thread ended on its own (microphone lost) is dropped and reported.
-        soundDebug?.let { if (!it.isRunning) { it.stop(); soundDebug = null; soundDebugFailed = true } }
-        var state = SoundDebug.plan(soundEnabledCached, granted(Manifest.permission.RECORD_AUDIO), RuntimeStatus.soundActive, soundDebugFailed)
-        // L-5: never open the microphone until the service confirms it released its own detector; give up after a bound.
-        if (state == SoundDebug.State.RUN) {
-            val now = SystemClock.elapsedRealtime()
-            // The bound starts when the debug first wants the microphone; later attempts do not restart it.
-            val since = waitingForReleaseSince ?: now.also { waitingForReleaseSince = it }
-            when (SoundHandOff.gate(RuntimeStatus.running, RuntimeStatus.serviceMicReleased, now - since)) {
-                SoundHandOff.Gate.START -> { waitingForReleaseSince = null; releaseTimedOut = false }
-                SoundHandOff.Gate.WAIT -> state = SoundDebug.State.WAITING_FOR_SERVICE
-                SoundHandOff.Gate.TIMED_OUT -> { releaseTimedOut = true; state = SoundDebug.State.MICROPHONE_FAILED }
-            }
-        } else waitingForReleaseSince = null
-        if (state == SoundDebug.State.RUN) { if (soundDebug == null) startSoundDebug() } else stopSoundDebug()
-        val message = SoundDebug.message(if (soundDebugFailed && state == SoundDebug.State.RUN) SoundDebug.State.MICROPHONE_FAILED else state)
+        val message = SoundDebug.message(debugState())
         if (message != null) { soundLive.text = message; soundMeter.progress = 0; return }
-        val sensitivity = soundSensitivityCached
-        soundLive.text = soundDebugLine(sensitivity)
-        soundMeter.progress = if (SoundDebug.isStale(soundDebugAt, SystemClock.elapsedRealtime())) 0 else SoundDebug.meterPercent(soundDebugDbfs)
+        soundLive.text = soundDebugLine(soundSensitivityCached)
+        soundMeter.progress = SoundDebug.meterPercent(RuntimeStatus.soundDbfs)
     }
-    private fun startSoundDebug() {
-        soundDebugAt = null
-        val detector = SoundDetector { level ->
-            // Only the level, in memory. The wake decision is re-evaluated with the live sensitivity on display.
-            soundDebugDbfs = level
-            soundDebugAt = SystemClock.elapsedRealtime()
-        }
-        if (detector.start()) soundDebug = detector else soundDebugFailed = true
-    }
-    private fun stopSoundDebug() {
-        soundDebug?.stop()
-        soundDebug = null
-        soundDebugAt = null
-        soundDebugDbfs = AudioLevel.SILENCE_DBFS
+
+    /** Tells the running service that the sound preference changed. [visible]: this screen is in the foreground. */
+    private fun notifySoundSettings(visible: Boolean) {
+        if (RuntimeStatus.running) RuntimeStatus.soundSettingsListener?.invoke(visible)
     }
 
     private fun refreshSoundCache() {
@@ -440,8 +411,8 @@ class SettingsActivity : Activity(), LifecycleOwner {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshPermissionStatus()
         if (requestCode == 1) startCalibration()
-        if (requestCode == 2) soundDebugFailed = false
-        if (requestCode == 2 || requestCode == 3) applyChanges(affectsStream = requestCode == 3)
+        if (requestCode == 2) { refreshSoundCache(); notifySoundSettings(visible = true) } // microphone granted: applied live
+        if (requestCode == 3) applyChanges(affectsStream = true)
     }
 
     /** Why detection cannot start, or null. */
@@ -461,8 +432,9 @@ class SettingsActivity : Activity(), LifecycleOwner {
     }
     /**
      * Stream-affecting changes (stream on/off, credentials, camera, local network permission) restart the service now.
-     * Other changes apply when this screen closes: detection is paused while it is open anyway, and an
-     * earlier restart would only interrupt the stream for viewers.
+     * Other changes that need a restart (camera sensitivity, idle mode and seconds) restart the service when this
+     * screen is paused, while the activity is still visible, so Android 14+ lets it acquire its foreground-service types.
+     * Sound changes never restart the service: they are applied live (see [notifySoundSettings]).
      */
     private fun applyChanges(affectsStream: Boolean = false) {
         refreshPermissionStatus()
@@ -560,16 +532,18 @@ class SettingsActivity : Activity(), LifecycleOwner {
         refreshSoundCache()
         refreshLaunchTarget()
         refreshPermissionStatus()
-        soundDebugFailed = false
         handler.post(soundRefresh)
+        // Visible again: let the service pick up sound changes and add the microphone type if it is missing.
+        notifySoundSettings(visible = true)
         LegacyAdminCleanup.run(this, settings)
         handler.post(refresh)
     }
     override fun onPause() {
         handler.removeCallbacks(refresh)
         handler.removeCallbacks(soundRefresh)
-        stopSoundDebug()
         registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        // Still visible: restart now for pending non-sound changes, so foreground-service types are acquired in the foreground.
+        if (restartPending && settings.enabled) restartService()
         super.onPause()
     }
     override fun onStop() {
@@ -577,7 +551,6 @@ class SettingsActivity : Activity(), LifecycleOwner {
         calibrationScore = null
         registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         RuntimeStatus.settingsOpen = false
-        if (restartPending && settings.enabled) restartService()
         super.onStop()
     }
     override fun onDestroy() {

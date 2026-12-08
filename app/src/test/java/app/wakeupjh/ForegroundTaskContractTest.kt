@@ -41,13 +41,12 @@ class ForegroundTaskContractTest {
         assertTrue(source("SettingsActivity").contains("settings.autoStartOnBoot = it"))
         assertTrue(source("BootReceiver").contains("settings.autoStartOnBoot"))
     }
-    /** v0.1.8: the debug uses the app's own detector, only from onResume to onPause, and the service pauses its own. */
-    @Test fun soundDebugUsesOwnDetectorAndPausesTheService() {
+    /** v0.1.8 redesign: the settings sound debug mirrors the service detector and never opens the microphone itself. */
+    @Test fun soundDebugMirrorsTheServiceAndNeverOpensTheMicrophone() {
         val settings = source("SettingsActivity")
-        assertTrue(settings.substringAfter("override fun onResume()").substringBefore("override fun onPause()").contains("handler.post(soundRefresh)"))
-        assertTrue(settings.substringAfter("override fun onPause()").substringBefore("override fun onStop()").contains("stopSoundDebug()"))
-        assertFalse(settings.contains("AudioRecord")); assertFalse(settings.contains("Log."))
-        assertTrue(source("MotionService").contains("syncSoundWithSettings()"))
+        assertFalse(settings.contains("SoundDetector(")); assertFalse(settings.contains("AudioRecord"))
+        assertTrue(settings.contains("RuntimeStatus.soundDbfs")); assertTrue(settings.contains("RuntimeStatus.soundLevelAt"))
+        assertFalse(settings.contains("Log."))
         assertFalse(source("SoundDebug").contains("Log."))
         assertFalse(File("src/main/AndroidManifest.xml").readText().contains("MicrophoneManager"))
     }
@@ -210,24 +209,29 @@ class BootCleanupOrderContractTest {
     }
 }
 
-/** Security delta L-4/L-5 and the Info: repeated start reconciles sound; settings notifies the service; no unused setter. */
+/** Redesign: while sound detection is on the service never releases its microphone; settings never pauses it. */
 class SoundOwnershipContractTest {
     private fun source(name: String) = java.io.File("src/main/java/app/wakeupjh/$name.kt").readText()
     @Test fun repeatedStartReconcilesTheSoundDetector() {
         val service = source("MotionService")
         val branch = service.substringAfter("if (started) {").substringBefore("val wantMic")
-        assertTrue(branch.contains("reconcileSoundOnRepeatedStart()"))
+        assertTrue(branch.contains("reconcileSound(addMicType = false)"))
     }
-    @Test fun settingsOpenChangeNotifiesTheServiceImmediately() {
-        val service = source("MotionService")
-        assertTrue(service.contains("RuntimeStatus.settingsOpenListener = {"))
-        assertTrue(service.contains("handler.post { if (!destroyed && started) syncSoundWithSettings() }"))
-        assertTrue(source("SettingsActivity").contains("RuntimeStatus.settingsOpen = true"))
-        val status = service.substringAfter("object RuntimeStatus {").substringBefore("\n}")
-        assertTrue(status.contains("settingsOpenListener?.invoke()"))
+    @Test fun serviceHasNoSettingsDrivenPause() {
+        val all = java.io.File("src/main/java/app/wakeupjh").listFiles()!!.filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
+        for (gone in listOf("SoundHandOff", "soundPausedBySettings", "serviceMicReleased", "settingsOpenListener", "deferStart", "releaseTimedOut", "syncSoundWithSettings")) assertFalse(gone, all.contains(gone))
     }
-    @Test fun debugWaitsForTheServiceToConfirmRelease() {
-        assertTrue(source("SettingsActivity").contains("SoundHandOff.gate(RuntimeStatus.running, RuntimeStatus.serviceMicReleased"))
+    @Test fun soundChangesAreAppliedLiveWithoutRestartingTheService() {
+        val settings = source("SettingsActivity")
+        val toggle = settings.substringAfter("switchRow(\"Ativar deteção por som\"")
+        assertTrue(toggle.substringBefore("row(\"Sensibilidade do som\"").contains("notifySoundSettings(visible = true)"))
+        assertFalse(toggle.substringBefore("row(\"Sensibilidade do som\"").contains("applyChanges"))
+        assertTrue(source("MotionService").contains("RuntimeStatus.soundSettingsListener = { visible ->"))
+    }
+    @Test fun pendingRestartHappensInOnPauseNotOnStop() {
+        val settings = source("SettingsActivity")
+        assertTrue(settings.substringAfter("override fun onPause()").substringBefore("override fun onStop()").contains("restartService()"))
+        assertFalse(settings.substringAfter("override fun onStop()").substringBefore("override fun onDestroy()").contains("restartService()"))
     }
     @Test fun launchAppPackageHasNoSetter() {
         val settings = source("AppSettings")

@@ -37,16 +37,27 @@ class SoundDebugTest {
         assertFalse(SoundDebug.isStale(8_500, 10_000))
         assertTrue(SoundDebug.isStale(8_499, 10_000))
     }
-    @Test fun planOrdersTheReasons() {
-        assertEquals(SoundDebug.State.DISABLED, SoundDebug.plan(false, true, false, false))
-        assertEquals(SoundDebug.State.DISABLED, SoundDebug.plan(false, false, true, true))
-        assertEquals(SoundDebug.State.NEEDS_PERMISSION, SoundDebug.plan(true, false, false, false))
-        assertEquals(SoundDebug.State.MICROPHONE_FAILED, SoundDebug.plan(true, true, false, true))
-        assertEquals(SoundDebug.State.WAITING_FOR_SERVICE, SoundDebug.plan(true, true, true, false))
-        assertEquals(SoundDebug.State.RUN, SoundDebug.plan(true, true, false, false))
+    @Test fun stateOrdersTheReasons() {
+        val now = 10_000L
+        assertEquals(SoundDebug.State.SOUND_OFF, SoundDebug.state(false, true, true, now, now))
+        assertEquals(SoundDebug.State.SOUND_OFF, SoundDebug.state(false, false, false, null, now))
+        assertEquals(SoundDebug.State.SERVICE_STOPPED, SoundDebug.state(true, false, false, null, now))
+        assertEquals(SoundDebug.State.MIC_UNAVAILABLE, SoundDebug.state(true, true, false, now, now))
+        assertEquals(SoundDebug.State.STALE, SoundDebug.state(true, true, true, null, now))
+        assertEquals(SoundDebug.State.STALE, SoundDebug.state(true, true, true, now - 1_501, now))
+        assertEquals(SoundDebug.State.LIVE, SoundDebug.state(true, true, true, now - 1_500, now))
     }
-    @Test fun onlyRunHasNoMessage() {
-        for (state in SoundDebug.State.values()) assertEquals(state.name, state == SoundDebug.State.RUN, SoundDebug.message(state) == null)
+    @Test fun messagesAreTheRequestedPortugueseStrings() {
+        assertEquals("Ligue a deteção por som", SoundDebug.message(SoundDebug.State.SOUND_OFF))
+        assertEquals("Serviço parado", SoundDebug.message(SoundDebug.State.SERVICE_STOPPED))
+        assertEquals("Som agora: sem leitura", SoundDebug.message(SoundDebug.State.STALE))
+        for (state in SoundDebug.State.values()) assertEquals(state.name, state == SoundDebug.State.LIVE, SoundDebug.message(state) == null)
+    }
+    @Test fun wouldWakeFollowsTheSliderWhileTheLevelIsUnchanged() {
+        val level = -42.0
+        assertFalse(SoundDebug.reading(level, 30).wouldWake)
+        assertTrue(SoundDebug.reading(level, 70).wouldWake)
+        assertTrue(SoundDebug.format(SoundDebug.reading(level, 70)).endsWith(" · ACORDARIA"))
     }
     @Test fun formatShowsLevelThresholdAndDecision() {
         assertEquals("Som agora: -50 dBFS · acorda a partir de -35 dBFS", SoundDebug.format(SoundDebug.reading(-50.0, 50)))
