@@ -17,6 +17,48 @@ import android.view.WindowManager
 
 data class LaunchableApp(val packageName: String, val label: String)
 
+enum class LaunchStatus { NONE, READY, UNPINNED, CHANGED, UNAVAILABLE }
+
+/**
+ * Signing-certificate pin for the chosen app (package squatting: another app installed under the same name).
+ * Stored value: the SHA-256 digests (lowercase hex) of the certificates that sign the installed APK at pick time.
+ */
+object CertPin {
+    private val HEX = Regex("^[0-9a-f]{64}$")
+
+    fun digest(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    fun encode(digests: Collection<String>): String? {
+        val clean = digests.map { it.lowercase() }.filter { HEX.matches(it) }.toSortedSet()
+        return if (clean.isEmpty()) null else clean.joinToString(",")
+    }
+
+    fun decode(stored: String?): Set<String> =
+        stored?.split(',')?.map { it.trim().lowercase() }?.filter { HEX.matches(it) }?.toSet() ?: emptySet()
+
+    /**
+     * Accepts when every pinned certificate is still one of the package's signers or in its rotation lineage
+     * ([currentAndLineage]). A rotated key keeps the previous certificate in the lineage, so legitimate key rotation
+     * passes; a different signer does not. No pin (package chosen before pinning existed) is refused: re-select it.
+     */
+    fun matches(stored: Set<String>, currentAndLineage: Set<String>): Boolean =
+        stored.isNotEmpty() && currentAndLineage.isNotEmpty() && currentAndLineage.containsAll(stored)
+
+    fun status(storedPackage: String?, storedPin: String?, resolvedPackage: String?, currentAndLineage: Set<String>): LaunchStatus = when {
+        storedPackage.isNullOrBlank() -> LaunchStatus.NONE
+        resolvedPackage == null -> LaunchStatus.UNAVAILABLE
+        else -> {
+            val pin = decode(storedPin)
+            when {
+                pin.isEmpty() -> LaunchStatus.UNPINNED
+                matches(pin, currentAndLineage) -> LaunchStatus.READY
+                else -> LaunchStatus.CHANGED
+            }
+        }
+    }
+}
+
 /** Pure rules for which package may be launched. */
 object LaunchTarget {
     private val PACKAGE_NAME = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
@@ -53,7 +95,9 @@ object BootPolicy {
 object AppLauncher {
     private const val TAG = "MotionWake"
     private const val OVERLAY_SETTLE_MS = 300L
-    private const val OVERLAY_HOLD_MS = 3_000L
+    private const val OVERLAY_HOLD_MS = 1_000L
+    private const val RETRY_MS = 4_000L
+    private const val ATTEMPTS = 2
 
     private fun launcherIntent() = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
 
@@ -70,46 +114,78 @@ object AppLauncher {
             .distinctBy { it.packageName }
             .sortedWith(compareBy({ it.label.lowercase() }, { it.packageName }))
 
-    /** The stored package if it still resolves to a launcher activity, otherwise null. */
-    fun resolve(context: Context, stored: String?): String? {
-        val name = stored?.trim()?.takeIf { it.isNotEmpty() && LaunchTarget.wellFormed(it) } ?: return null
-        return LaunchTarget.validate(name, context.packageName, componentFor(context, name)?.let { setOf(name) } ?: emptySet())
-    }
+    /** One package-scoped query for the chosen app's exported launcher activity, and its label. */
+    class Lookup(val component: ComponentName, val label: String)
 
-    /** Label of the chosen app's launcher entry (one package-scoped query, cheap enough for the UI thread). */
-    fun label(context: Context, packageName: String): String =
-        query(context, launcherIntent().setPackage(packageName)).firstOrNull { it.activityInfo.exported && it.activityInfo.packageName == packageName }
-            ?.loadLabel(context.packageManager)?.toString()?.takeIf { it.isNotBlank() } ?: packageName
-
-    private fun componentFor(context: Context, packageName: String): ComponentName? {
+    fun lookup(context: Context, packageName: String): Lookup? {
         if (packageName == context.packageName) return null
-        val info = query(context, launcherIntent().setPackage(packageName))
-            .map { it.activityInfo }.firstOrNull { it.exported && it.packageName == packageName } ?: return null
-        return ComponentName(info.packageName, info.name)
+        val info = query(context, launcherIntent().setPackage(packageName)).firstOrNull { it.activityInfo.exported && it.activityInfo.packageName == packageName } ?: return null
+        val label = info.loadLabel(context.packageManager)?.toString()?.takeIf { it.isNotBlank() } ?: packageName
+        return Lookup(ComponentName(info.activityInfo.packageName, info.activityInfo.name), label)
     }
 
-    /** Starts the app now. Used from the visible settings screen, or as the final step of [launchFromBackground]. */
-    fun launch(context: Context, packageName: String?): Boolean {
-        val target = resolve(context, packageName) ?: return false
-        val component = componentFor(context, target) ?: return false
+    /** The stored package if it still resolves to a launcher activity, otherwise null. Validates with that real lookup result. */
+    fun resolve(context: Context, stored: String?): String? {
+        val name = stored?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return LaunchTarget.validate(name, context.packageName, if (lookup(context, name) != null) setOf(name) else emptySet())
+    }
+
+    /** SHA-256 of the certificates that sign [packageName] now plus its rotation lineage (API 28+); the signature on 26-27. */
+    @Suppress("DEPRECATION")
+    fun signingDigests(context: Context, packageName: String): Set<String> = try {
+        val pm = context.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= 28) {
+            val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
+            when {
+                info == null -> emptyArray()
+                info.hasMultipleSigners() -> info.apkContentsSigners
+                else -> info.signingCertificateHistory ?: info.apkContentsSigners
+            }
+        } else pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES).signatures
+        signatures.orEmpty().map { CertPin.digest(it.toByteArray()) }.toSet()
+    } catch (_: Exception) { emptySet() }
+
+    /** Status of the stored choice: resolvable, and signed by the certificates pinned when it was picked. */
+    fun status(context: Context, storedPackage: String?, storedPin: String?): LaunchStatus {
+        if (storedPackage.isNullOrBlank()) return LaunchStatus.NONE
+        val resolved = resolve(context, storedPackage) ?: return LaunchStatus.UNAVAILABLE
+        return CertPin.status(storedPackage, storedPin, resolved, signingDigests(context, resolved))
+    }
+
+    /** Starts the chosen app now if it is READY (resolvable and pinned signer matches). Used from the visible settings screen. */
+    fun launch(context: Context, choice: LaunchChoice): Boolean {
+        val component = verifiedComponent(context, choice) ?: return false
+        return start(context, component)
+    }
+
+    /** Starts [component] (an exported launcher activity of the chosen app). No extras or data. */
+    fun start(context: Context, component: ComponentName): Boolean {
+        if (component.packageName == context.packageName) return false
         val intent = launcherIntent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return try { context.startActivity(intent); true }
         catch (_: ActivityNotFoundException) { false }
         catch (_: SecurityException) { false }
         catch (_: RuntimeException) { false }
     }
-
     /**
-     * Android 10+ blocks activity starts from a receiver or service. The user-granted "Mostrar sobre outras apps"
-     * permission (already needed for the black screen) is an exemption; a short-lived invisible overlay window is
-     * added first so the app also counts as having a visible overlay on releases that require one. Without the
-     * permission the plain start is still tried (it may be dropped by Android). Never throws; [onDone] always runs.
+     * Boot launch with one retry. The first attempt runs after the overlay settles; if it fails, a second one follows
+     * [RETRY_MS] later. Android can also drop a start silently, which cannot be detected, so a second attempt is made
+     * only when the first one reported a failure. Total time stays well inside the ~10 s a `goAsync` receiver may stay
+     * alive. Never throws; [onResult] (whether an attempt reported success) and [onDone] always run, and the overlay is
+     * always removed.
      */
-    fun launchFromBackground(context: Context, packageName: String?, onDone: () -> Unit = {}) {
+    fun launchFromBackground(context: Context, target: LaunchChoice, onResult: (Boolean) -> Unit = {}, onDone: () -> Unit = {}) {
         val app = context.applicationContext
         val handler = Handler(Looper.getMainLooper())
         var windows: WindowManager? = null
         var cover: View? = null
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val anyStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun cleanup() {
+            try { cover?.let { windows?.removeViewImmediate(it) } } catch (_: RuntimeException) { }
+            cover = null
+            if (finished.compareAndSet(false, true)) { try { onDone() } catch (_: RuntimeException) { } }
+        }
         if (Build.VERSION.SDK_INT >= 29 && Settings.canDrawOverlays(app)) {
             try {
                 val manager = app.getSystemService(WindowManager::class.java)
@@ -121,13 +197,37 @@ object AppLauncher {
                 windows = manager; cover = view
             } catch (_: RuntimeException) { windows = null; cover = null }
         }
-        handler.postDelayed({
-            val started = launch(app, packageName)
-            if (!started) Log.w(TAG, "The chosen app could not be opened after boot.")
-            handler.postDelayed({
-                try { cover?.let { windows?.removeViewImmediate(it) } } catch (_: RuntimeException) { }
-                onDone()
-            }, if (started) OVERLAY_HOLD_MS else 0L)
-        }, if (cover != null) OVERLAY_SETTLE_MS else 0L)
+        fun attempt(number: Int) {
+            var started = false
+            try {
+                val component = verifiedComponent(app, target)
+                started = component != null && start(app, component)
+            } catch (_: RuntimeException) {
+                started = false
+            } finally {
+                if (started) anyStarted.set(true)
+                if (!started && number < ATTEMPTS) {
+                    handler.postDelayed({ attempt(number + 1) }, RETRY_MS)
+                } else {
+                    val ok = anyStarted.get()
+                    if (!ok) Log.w(TAG, "The chosen app could not be opened after boot.")
+                    try { onResult(ok) } catch (_: RuntimeException) { }
+                    handler.postDelayed({ cleanup() }, OVERLAY_HOLD_MS)
+                }
+            }
+        }
+        handler.postDelayed({ attempt(1) }, if (cover != null) OVERLAY_SETTLE_MS else 0L)
+    }
+
+    /** The component to start, only if the stored package resolves and its signer still matches the pin. One lookup. */
+    private fun verifiedComponent(context: Context, target: LaunchChoice): ComponentName? {
+        val name = target.packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val found = lookup(context, name) ?: return null
+        if (LaunchTarget.validate(name, context.packageName, setOf(found.component.packageName)) == null) return null
+        val pin = CertPin.decode(target.certPin)
+        return found.component.takeIf { CertPin.matches(pin, signingDigests(context, name)) }
     }
 }
+
+/** The stored choice: package name and the certificate pin taken when it was picked. */
+data class LaunchChoice(val packageName: String?, val certPin: String?)

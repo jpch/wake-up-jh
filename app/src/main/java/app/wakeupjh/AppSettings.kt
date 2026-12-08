@@ -23,8 +23,23 @@ class AppSettings(context: Context) {
         set(value) {
             val name = value?.trim()?.takeIf { it.isNotEmpty() }
             require(name == null || (LaunchTarget.wellFormed(name) && name != ownPackage)) { "Not a launchable package name" }
-            putOrRemove("launch_app", name)
+            setLaunchChoice(name, null)
         }
+    /** SHA-256 pin of the chosen app's signing certificates, stored with [launchAppPackage] in the same encrypted prefs. */
+    val launchAppCertPin: String?
+        get() = preferences.getString("launch_app_cert", null)
+
+    /** Saves package and pin in one commit, so they never disagree. A package without a pin is never launched. */
+    fun setLaunchChoice(packageName: String?, certPin: String?) {
+        val name = packageName?.trim()?.takeIf { it.isNotEmpty() }
+        require(name == null || (LaunchTarget.wellFormed(name) && name != ownPackage)) { "Not a launchable package name" }
+        val editor = preferences.edit()
+        if (name == null) editor.remove("launch_app") else editor.putString("launch_app", name)
+        val pin = if (name == null) null else CertPin.encode(CertPin.decode(certPin))
+        if (pin == null) editor.remove("launch_app_cert") else editor.putString("launch_app_cert", pin)
+        editor.apply()
+    }
+    fun launchChoice() = LaunchChoice(launchAppPackage, launchAppCertPin)
     var legacyMigrationComplete: Boolean
         get() = preferences.getBoolean("legacy_migration_014", false)
         set(value) { check(preferences.edit().putBoolean("legacy_migration_014", value)
