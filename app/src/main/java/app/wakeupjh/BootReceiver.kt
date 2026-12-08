@@ -17,16 +17,21 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) return
         // Never open a camera on boot when the OS forbids it. Ask for a user-visible start.
         val settings = AppSettings(context)
-        if (!settings.autoStartOnBoot) return // cheap early exit; BootPolicy below is the tested rule
+        // Legacy admin cleanup runs on every boot/update broadcast, whatever the auto-start switch says (as in v0.1.7).
+        val cleanupDone = LegacyAdminCleanup.run(context, settings)
         val idleReady = if (settings.idleScreenOff) android.provider.Settings.System.canWrite(context) else android.provider.Settings.canDrawOverlays(context)
-        if (!LegacyAdminCleanup.run(context, settings) || !idleReady || !BootPolicy.shouldResumeDetection(intent.action, settings.autoStartOnBoot, settings.enabled)) return
+        if (!cleanupDone || !idleReady || !BootPolicy.shouldResumeDetection(intent.action, settings.autoStartOnBoot, settings.enabled)) return
         resumeDetection(context)
         // Optional: bring the chosen app (e.g. Home Assistant) to the front after a real boot. See docs/PLAN-0.1.8.md.
-        val target = AppLauncher.resolve(context, settings.launchAppPackage)
-        if (BootPolicy.shouldLaunchApp(intent.action, settings.autoStartOnBoot, settings.enabled, target)) {
+        val choice = settings.launchChoice()
+        val ready = AppLauncher.status(context, choice.packageName, choice.certPin) == LaunchStatus.READY
+        if (BootPolicy.shouldLaunchApp(intent.action, settings.autoStartOnBoot, settings.enabled, if (ready) choice.packageName else null)) {
             val pending = goAsync()
-            try { AppLauncher.launchFromBackground(context, target) { pending.finish() } }
-            catch (_: RuntimeException) { pending.finish() }
+            try {
+                AppLauncher.launchFromBackground(context, choice, onResult = { ok ->
+                    RuntimeStatus.bootLaunch = if (ok) BootLaunchResult.REQUESTED else BootLaunchResult.FAILED
+                }) { pending.finish() }
+            } catch (_: RuntimeException) { pending.finish() }
         }
     }
 
