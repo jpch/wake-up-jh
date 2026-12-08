@@ -90,7 +90,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
         contentLayout = LinearLayout(this).apply { filterTouchesWhenObscured = true; orientation = LinearLayout.VERTICAL; setPadding(0, dp(24), 0, dp(32)) }
         setContentView(ScrollView(this).apply { filterTouchesWhenObscured = true; addView(contentLayout) })
         LegacyAdminCleanup.run(this, settings)
-        text("Motion Wake · 0.1.7", 24f, Color.BLACK)
+        text("Motion Wake · 0.1.8", 24f, Color.BLACK)
         text("Análise local da câmara (e, se ativado, do nível de som), sem gravar imagens nem áudio. Sem movimento, o ecrã fica preto ou desligado. Não bloqueia nem abre outra app.", 14f)
         status = text("", 14f)
 

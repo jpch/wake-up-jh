@@ -13,7 +13,7 @@ android {
     namespace = "app.wakeupjh"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
-    defaultConfig { applicationId = "app.wakeupjh"; minSdk = 26; targetSdk = 37; versionCode = 8; versionName = "0.1.7" }
+    defaultConfig { applicationId = "app.wakeupjh"; minSdk = 26; targetSdk = 37; versionCode = 9; versionName = "0.1.8" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     signingConfigs {
         if (hasReleaseSigning) {
