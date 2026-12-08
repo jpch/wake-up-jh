@@ -51,7 +51,11 @@ object RuntimeStatus {
     @Volatile var streamMessage = ""
     /** Result of the last boot launch of the chosen app, in memory only (lost when the process dies). */
     @Volatile var bootLaunch = BootLaunchResult.NOT_ATTEMPTED
+    /** Outcome of the service's last startForeground, in memory only; read by the boot receiver while it waits. */
+    @Volatile var foregroundStart = ForegroundStart.PENDING
 }
+
+enum class ForegroundStart { PENDING, STARTED, FAILED }
 
 enum class BootLaunchResult { NOT_ATTEMPTED, REQUESTED, FAILED }
 
@@ -177,10 +181,12 @@ class MotionService : LifecycleService() {
                 } else startForeground(1, notification(false), ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
             } else startForeground(1, notification(false))
         } catch (_: RuntimeException) {
+            RuntimeStatus.foregroundStart = ForegroundStart.FAILED
             RuntimeStatus.message = "O Android impediu o início da câmara. Abra a app e inicie manualmente."
             stopSelf(); return START_NOT_STICKY
         }
         started = true
+        RuntimeStatus.foregroundStart = ForegroundStart.STARTED
         RuntimeStatus.running = true
         RuntimeStatus.frames = 0
         state = ScreenState(settings.idleSeconds * 1000L, Sensitivity.wakeThreshold(settings.sensitivity), Sensitivity.keepThreshold(settings.sensitivity))
@@ -440,6 +446,7 @@ class MotionService : LifecycleService() {
     }
     override fun onDestroy() {
         destroyed = true
+        RuntimeStatus.foregroundStart = ForegroundStart.PENDING
         RuntimeStatus.soundSettingsListener = null
         RuntimeStatus.soundLevelAt = null
         RuntimeStatus.running = false

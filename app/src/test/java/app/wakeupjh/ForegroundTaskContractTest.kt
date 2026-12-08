@@ -20,12 +20,14 @@ class ForegroundTaskContractTest {
         assertEquals(1, Regex("startActivity\\(").findAll(launcher).count())
         for (required in listOf("Intent.ACTION_MAIN", "Intent.CATEGORY_LAUNCHER", "setComponent(component)", "Intent.FLAG_ACTIVITY_NEW_TASK", "packageName == context.packageName", "name == ownPackage")) assertTrue(required, launcher.contains(required))
         for (forbidden in listOf("getStringExtra", "getParcelableExtra", "getExtras", "getIntent", "putExtra", "Intent.parseUri", "Uri.parse", "setData", "setAction(", "QUERY_ALL_PACKAGES", "ACTION_VIEW")) assertFalse(forbidden, launcher.contains(forbidden))
-        assertTrue(launcher.contains("FLAG_NOT_TOUCHABLE")); assertTrue(launcher.contains("FLAG_NOT_FOCUSABLE")); assertTrue(launcher.contains("Settings.canDrawOverlays(app)"))
+        val overlay = source("BootOverlay")
+        assertTrue(overlay.contains("FLAG_NOT_TOUCHABLE")); assertTrue(overlay.contains("FLAG_NOT_FOCUSABLE")); assertTrue(overlay.contains("Settings.canDrawOverlays(app)"))
         // Only the boot receiver launches in the background; settings uses the direct call from a click on a visible screen.
         val callers = directory.listFiles()!!.filter { it.extension == "kt" && it.name != "AppLauncher.kt" && Regex("AppLauncher\\.launch").containsMatchIn(it.readText()) }.map { it.name }.sorted()
         assertEquals(listOf("BootReceiver.kt", "SettingsActivity.kt"), callers)
         assertTrue(source("BootReceiver").contains("AppLauncher.launchFromBackground"))
-        assertTrue(source("BootReceiver").contains("BootPolicy.shouldLaunchApp"))
+        assertTrue(source("BootReceiver").contains("BootSequence.plan("))
+        assertTrue(source("AppLauncher").substringAfter("object BootSequence").contains("BootPolicy.shouldResumeDetection("))
         assertFalse(source("MotionService").contains("AppLauncher"))
         assertEquals(1, Regex("AppLauncher\\.launch\\(").findAll(source("SettingsActivity")).count())
         assertTrue(source("SettingsActivity").substringAfter("private fun testLaunch()").contains("AppLauncher.launch(this, settings.launchChoice())"))
@@ -237,5 +239,32 @@ class SoundOwnershipContractTest {
         val settings = source("AppSettings")
         assertTrue(settings.contains("val launchAppPackage: String?"))
         assertFalse(settings.contains("var launchAppPackage"))
+    }
+
+    @Test fun bootPathShowsTheOverlayBeforeStartingTheServiceAndRemovesItInFinally() {
+        val boot = java.io.File("src/main/java/app/wakeupjh/BootReceiver.kt").readText()
+        val runner = boot.substringAfter("internal class BootSequenceRunner(")
+        val run = runner.substringAfter("fun run() {").substringBefore("private fun afterOverlayVisible")
+        assertTrue(run.indexOf("overlay = BootOverlay.show(context)") in 0 until run.indexOf("startServiceStep()"))
+        val wait = runner.substringAfter("private fun afterOverlayVisible").substringBefore("private fun startServiceStep()")
+        assertTrue(wait.contains("cover.isVisible"))
+        val step = runner.substringAfter("private fun startServiceStep()").substringBefore("private fun waitForService")
+        assertTrue(step.contains("BootReceiver.startService(context)"))
+        val launch = runner.substringAfter("private fun launchOrFinish()").substringBefore("private fun finish()")
+        assertTrue(launch.contains("overlay = shared"))
+        val finish = runner.substringAfter("private fun finish() {").substringBefore("private fun done()")
+        assertTrue(finish.contains("overlay?.remove()"))
+        // One overlay per sequence: the launcher reuses the receiver's overlay instead of adding another.
+        val launcher = java.io.File("src/main/java/app/wakeupjh/AppLauncher.kt").readText()
+        assertTrue(launcher.contains("val cover = overlay ?: BootOverlay.show(app)"))
+        assertFalse(launcher.contains("addView("))
+    }
+
+    @Test fun bootOverlayIsSmallNearlyTransparentNotTouchableAndNotFocusable() {
+        val overlay = java.io.File("src/main/java/app/wakeupjh/BootOverlay.kt").readText()
+        assertTrue(overlay.contains("FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE"))
+        assertTrue(overlay.contains("TYPE_APPLICATION_OVERLAY"))
+        assertTrue(BootOverlay.ALPHA in 1..51) // well under the 0.8 maximum obscuring opacity for touches
+        assertTrue(BootOverlay.SIZE_DP in 1..48)
     }
 }

@@ -168,6 +168,7 @@ class SettingsActivity : Activity(), LifecycleOwner {
 
         section("Arranque")
         switchRow("Arrancar automaticamente com o tablet", { if (settings.autoStartOnBoot) "Ligado · retoma a deteção depois de reiniciar ou atualizar" else "Desligado · inicie manualmente depois de reiniciar ou atualizar" }, { settings.autoStartOnBoot }) { settings.autoStartOnBoot = it }
+        note("Para a câmara e o microfone (deteção por som) arrancarem sozinhos depois de reiniciar o tablet, é preciso permitir «Mostrar sobre outras apps». Nesse caso a Motion Wake mostra primeiro uma pequena janela sobreposta quase invisível e só depois inicia o serviço. Sem essa permissão, ou se o Android recusar, aparece a notificação «retomar deteção» para iniciar manualmente.")
         row("Abrir outra app depois do arranque", { launchSummary() }) { chooseLaunchApp() }
         row("Abrir agora (teste)", { "Abre já a app escolhida para confirmar que funciona" }) { testLaunch() }
         row("Permissão para abrir a app", { launchPermissionSummary() }) { if (launchNeedsOverlay()) ManualPermissions.overlay(this) }
