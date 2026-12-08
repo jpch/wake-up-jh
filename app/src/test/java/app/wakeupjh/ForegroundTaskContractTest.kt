@@ -10,8 +10,9 @@ class ForegroundTaskContractTest {
     private val sources = directory.listFiles()!!.filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
     private fun source(name: String) = File(directory, "$name.kt").readText()
     @Test fun noAutomaticActivityLaunchOrTaskReordering() {
-        // v0.1.8: the only automatic launch is AppLauncher (the user-chosen app after boot); ManualPermissions opens system screens on click.
-        val automatic = directory.listFiles()!!.filter { it.extension == "kt" && it.name !in setOf("ManualPermissions.kt", "AppLauncher.kt") }.joinToString("\n") { it.readText() }
+        // v0.1.8: automatic launches are AppLauncher (the user-chosen app after boot) and BootReceiver starting our own
+        // BootStartActivity (checked below); ManualPermissions opens system screens on click.
+        val automatic = directory.listFiles()!!.filter { it.extension == "kt" && it.name !in setOf("ManualPermissions.kt", "AppLauncher.kt", "BootReceiver.kt") }.joinToString("\n") { it.readText() }
         for (call in listOf("startActivity", "startActivities", "startIntentSender", "moveTaskToFront", "moveToFront", "getLaunchIntentForPackage", "FLAG_ACTIVITY_REORDER_TO_FRONT", "FLAG_ACTIVITY_NEW_TASK")) assertFalse(call, automatic.contains(call))
     }
     /** v0.1.8: launching another app is confined to one audited path that never reads inbound intents or extras. */
@@ -20,12 +21,10 @@ class ForegroundTaskContractTest {
         assertEquals(1, Regex("startActivity\\(").findAll(launcher).count())
         for (required in listOf("Intent.ACTION_MAIN", "Intent.CATEGORY_LAUNCHER", "setComponent(component)", "Intent.FLAG_ACTIVITY_NEW_TASK", "packageName == context.packageName", "name == ownPackage")) assertTrue(required, launcher.contains(required))
         for (forbidden in listOf("getStringExtra", "getParcelableExtra", "getExtras", "getIntent", "putExtra", "Intent.parseUri", "Uri.parse", "setData", "setAction(", "QUERY_ALL_PACKAGES", "ACTION_VIEW")) assertFalse(forbidden, launcher.contains(forbidden))
-        val overlay = source("BootOverlay")
-        assertTrue(overlay.contains("FLAG_NOT_TOUCHABLE")); assertTrue(overlay.contains("FLAG_NOT_FOCUSABLE")); assertTrue(overlay.contains("Settings.canDrawOverlays(app)"))
         // Only the boot receiver launches in the background; settings uses the direct call from a click on a visible screen.
         val callers = directory.listFiles()!!.filter { it.extension == "kt" && it.name != "AppLauncher.kt" && Regex("AppLauncher\\.launch").containsMatchIn(it.readText()) }.map { it.name }.sorted()
-        assertEquals(listOf("BootReceiver.kt", "SettingsActivity.kt"), callers)
-        assertTrue(source("BootReceiver").contains("AppLauncher.launchFromBackground"))
+        assertEquals(listOf("BootStartActivity.kt", "SettingsActivity.kt"), callers)
+        assertFalse(source("BootReceiver").contains("AppLauncher.launch"))
         assertTrue(source("BootReceiver").contains("BootSequence.plan("))
         assertTrue(source("AppLauncher").substringAfter("object BootSequence").contains("BootPolicy.shouldResumeDetection("))
         assertFalse(source("MotionService").contains("AppLauncher"))
@@ -55,8 +54,14 @@ class ForegroundTaskContractTest {
     @Test fun launcherIsTheOnlyActivityNoWakeActivity() {
         val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
         val activities = document.getElementsByTagName("activity")
-        assertEquals(1, activities.length)
+        assertEquals(2, activities.length)
         assertEquals(".SettingsActivity", activities.item(0).attributes.getNamedItem("android:name").nodeValue)
+        assertEquals(".BootStartActivity", activities.item(1).attributes.getNamedItem("android:name").nodeValue)
+        // BootReceiver's only activity start is our own BootStartActivity, explicitly, with no extras.
+        val receiver = source("BootReceiver")
+        assertEquals(1, Regex("startActivity\\(").findAll(receiver).count())
+        assertTrue(receiver.contains("Intent(context, BootStartActivity::class.java)"))
+        for (forbidden in listOf("putExtra", "setAction(", "setData", "getIntent")) assertFalse(forbidden, receiver.contains(forbidden))
     }
     @Test fun noLockOrCredentialBypassApis() {
         for (call in listOf("lockNow", "setStatusBarDisabled", "resetPassword", "setPassword", "requestDismissKeyguard", "ACTION_ADD_DEVICE_ADMIN", "AccessibilityService", "BIND_ACCESSIBILITY_SERVICE", "dismissKeyguard", "disableKeyguard")) assertFalse(call, sources.contains(call))
@@ -241,30 +246,29 @@ class SoundOwnershipContractTest {
         assertFalse(settings.contains("var launchAppPackage"))
     }
 
-    @Test fun bootPathShowsTheOverlayBeforeStartingTheServiceAndRemovesItInFinally() {
-        val boot = java.io.File("src/main/java/app/wakeupjh/BootReceiver.kt").readText()
-        val runner = boot.substringAfter("internal class BootSequenceRunner(")
-        val run = runner.substringAfter("fun run() {").substringBefore("private fun afterOverlayVisible")
-        assertTrue(run.indexOf("overlay = BootOverlay.show(context)") in 0 until run.indexOf("startServiceStep()"))
-        val wait = runner.substringAfter("private fun afterOverlayVisible").substringBefore("private fun startServiceStep()")
-        assertTrue(wait.contains("cover.isVisible"))
-        val step = runner.substringAfter("private fun startServiceStep()").substringBefore("private fun waitForService")
-        assertTrue(step.contains("BootReceiver.startService(context)"))
-        val launch = runner.substringAfter("private fun launchOrFinish()").substringBefore("private fun finish()")
-        assertTrue(launch.contains("overlay = shared"))
-        val finish = runner.substringAfter("private fun finish() {").substringBefore("private fun done()")
-        assertTrue(finish.contains("overlay?.remove()"))
-        // One overlay per sequence: the launcher reuses the receiver's overlay instead of adding another.
-        val launcher = java.io.File("src/main/java/app/wakeupjh/AppLauncher.kt").readText()
-        assertTrue(launcher.contains("val cover = overlay ?: BootOverlay.show(app)"))
-        assertFalse(launcher.contains("addView("))
+    @Test fun bootStartActivityIsNotExportedAndNeverTouchesTheKeyguard() {
+        val manifest = java.io.File("src/main/AndroidManifest.xml").readText()
+        val decl = manifest.substringAfter("<activity android:name=\".BootStartActivity\"").substringBefore("/>")
+        for (required in listOf("android:exported=\"false\"", "android:excludeFromRecents=\"true\"", "android:noHistory=\"true\"", "android:taskAffinity=\"app.wakeupjh.bootstart\"")) assertTrue(required, decl.contains(required))
+        assertFalse(decl.contains("intent-filter"))
+        assertFalse(decl.contains("showWhenLocked"))
+        assertFalse(decl.contains("turnScreenOn"))
+        val activity = source("BootStartActivity")
+        for (forbidden in listOf("setShowWhenLocked", "setTurnScreenOn", "requestDismissKeyguard", "FLAG_SHOW_WHEN_LOCKED", "FLAG_TURN_SCREEN_ON", "FLAG_DISMISS_KEYGUARD", "getIntent", "Extra")) assertFalse(forbidden, activity.contains(forbidden))
+        assertFalse(java.io.File("src/main/java/app/wakeupjh/BootOverlay.kt").exists())
     }
 
-    @Test fun bootOverlayIsSmallNearlyTransparentNotTouchableAndNotFocusable() {
-        val overlay = java.io.File("src/main/java/app/wakeupjh/BootOverlay.kt").readText()
-        assertTrue(overlay.contains("FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE"))
-        assertTrue(overlay.contains("TYPE_APPLICATION_OVERLAY"))
-        assertTrue(BootOverlay.ALPHA in 1..51) // well under the 0.8 maximum obscuring opacity for touches
-        assertTrue(BootOverlay.SIZE_DP in 1..48)
+    @Test fun bootStartActivityStartsTheServiceOnlyFromOnResumeAfterConsumingTheToken() {
+        val activity = source("BootStartActivity")
+        val resume = activity.substringAfter("override fun onResume()").substringBefore("override fun onPause()")
+        assertTrue(resume.contains("BootStartToken.consume()"))
+        assertTrue(resume.indexOf("BootStartToken.consume()") < resume.indexOf("BootReceiver.startService(this)"))
+        assertEquals(1, Regex("BootReceiver\\.startService\\(").findAll(activity).count())
+        val create = activity.substringAfter("override fun onCreate").substringBefore("override fun onResume()")
+        assertFalse(create.contains("startService"))
+        // The receiver issues the token before starting the activity.
+        val receiver = source("BootReceiver")
+        val start = receiver.substringAfter("private fun startBootActivity").substringBefore("companion object")
+        assertTrue(start.indexOf("BootStartToken.issue(") in 0 until start.indexOf("context.startActivity("))
     }
 }

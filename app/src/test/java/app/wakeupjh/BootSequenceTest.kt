@@ -13,27 +13,25 @@ class BootSequenceTest {
         sdk: Int = 35, sound: Boolean = false, mic: Boolean = false, launch: Boolean = false,
     ) = BootSequence.plan(action, auto, enabled, overlay, sdk, sound, mic, launch)
 
-    @Test fun overlayGrantedShowsOverlayFirstAndStartsTheServiceOnEveryApi() {
+    @Test fun overlayGrantedStartsTheBootActivityOnEveryApi() {
         for (sdk in listOf(26, 33, 34, 35, 36, 37)) {
             val p = plan(sdk = sdk, overlay = true)
-            assertTrue("sdk $sdk", p.overlayFirst)
-            assertTrue("sdk $sdk", p.startService)
-            assertTrue(p.needsAsync)
+            assertTrue("sdk $sdk", p.startBootActivity)
+            assertFalse("sdk $sdk", p.directServiceStart)
         }
     }
 
     @Test fun withoutOverlayAndroid15PlusKeepsTheResumeNotificationOnly() {
         val p = plan(overlay = false, sdk = 35)
-        assertFalse(p.overlayFirst)
-        assertFalse(p.startService)
+        assertFalse(p.startBootActivity)
+        assertFalse(p.directServiceStart)
         assertTrue(p.resumeNotificationOnFailure)
-        assertFalse(p.needsAsync)
     }
 
     @Test fun withoutOverlayApi26To34StillTriesTheDirectStart() {
         val p = plan(overlay = false, sdk = 34)
-        assertFalse(p.overlayFirst)
-        assertTrue(p.startService)
+        assertFalse(p.startBootActivity)
+        assertTrue(p.directServiceStart)
     }
 
     @Test fun microphoneTypeOnlyWhenSoundIsOnAndGrantedAndTheServiceStarts() {
@@ -41,29 +39,50 @@ class BootSequenceTest {
         assertFalse(plan(sound = true, mic = false).microphoneType)
         assertFalse(plan(sound = false, mic = true).microphoneType)
         assertFalse(plan(overlay = false, sdk = 36, sound = true, mic = true).microphoneType)
+        assertTrue(plan(overlay = false, sdk = 34, sound = true, mic = true).microphoneType)
     }
 
-    @Test fun chosenAppIsLaunchedOnlyAfterARealBoot() {
+    @Test fun chosenAppIsLaunchedOnlyAfterARealBootFromTheBootActivity() {
         assertTrue(plan(launch = true).launchApp)
         assertFalse(plan(action = update, launch = true).launchApp)
         assertFalse(plan(launch = false).launchApp)
+        assertFalse(plan(overlay = false, sdk = 30, launch = true).launchApp)
     }
 
     @Test fun autoStartOffOrDetectionOffDoesNothing() {
         for (p in listOf(plan(auto = false, launch = true), plan(enabled = false, launch = true))) {
-            assertFalse(p.overlayFirst)
-            assertFalse(p.startService)
+            assertFalse(p.startBootActivity)
+            assertFalse(p.directServiceStart)
             assertFalse(p.launchApp)
             assertFalse(p.resumeNotificationOnFailure)
-            assertFalse(p.needsAsync)
         }
     }
 
-    @Test fun updateBroadcastResumesTheServiceWithTheOverlayButNeverLaunches() {
+    @Test fun updateBroadcastStartsTheBootActivityButNeverLaunches() {
         val p = plan(action = update, launch = true, sound = true, mic = true)
-        assertTrue(p.overlayFirst)
-        assertTrue(p.startService)
+        assertTrue(p.startBootActivity)
         assertTrue(p.microphoneType)
         assertFalse(p.launchApp)
+    }
+}
+
+class BootStartTokenTest {
+    @Test fun tokenIsConsumedOnce() {
+        BootStartToken.consume()
+        BootStartToken.issue(launchApp = true)
+        val first = BootStartToken.consume()
+        assertNotNull(first)
+        assertTrue(first!!.launchApp)
+        assertNull(BootStartToken.consume())
+    }
+
+    @Test fun revokeOnlyClearsItsOwnGrant() {
+        val old = BootStartToken.issue(false)
+        val newer = BootStartToken.issue(true)
+        BootStartToken.revoke(old)
+        assertSame(newer, BootStartToken.consume())
+        val g = BootStartToken.issue(false)
+        BootStartToken.revoke(g)
+        assertNull(BootStartToken.consume())
     }
 }

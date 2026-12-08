@@ -6,9 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.util.Log
 
 data class LaunchableApp(val packageName: String, val label: String)
 
@@ -89,10 +86,6 @@ object BootPolicy {
  */
 object AppLauncher {
     private const val TAG = "MotionWake"
-    private const val OVERLAY_SETTLE_MS = 300L
-    private const val OVERLAY_HOLD_MS = 1_000L
-    private const val RETRY_MS = 4_000L
-    private const val ATTEMPTS = 2
 
     private fun launcherIntent() = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
 
@@ -162,46 +155,6 @@ object AppLauncher {
         catch (_: SecurityException) { false }
         catch (_: RuntimeException) { false }
     }
-    /**
-     * Boot launch with one retry. The first attempt runs after the overlay settles; if it fails, a second one follows
-     * [RETRY_MS] later. Android can also drop a start silently, which cannot be detected, so a second attempt is made
-     * only when the first one reported a failure. Total time stays well inside the ~10 s a `goAsync` receiver may stay
-     * alive. Never throws; [onResult] (whether an attempt reported success) and [onDone] always run, and the overlay is
-     * always removed.
-     */
-    fun launchFromBackground(context: Context, target: LaunchChoice, overlay: BootOverlay? = null, onResult: (Boolean) -> Unit = {}, onDone: () -> Unit = {}) {
-        val app = context.applicationContext
-        val handler = Handler(Looper.getMainLooper())
-        val cover = overlay ?: BootOverlay.show(app)
-        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-        val anyStarted = java.util.concurrent.atomic.AtomicBoolean(false)
-        fun cleanup() {
-            try { cover?.remove() } catch (_: RuntimeException) { }
-            if (finished.compareAndSet(false, true)) { try { onDone() } catch (_: RuntimeException) { } }
-        }
-        fun attempt(number: Int) {
-            var started = false
-            try {
-                val component = verifiedComponent(app, target)
-                started = component != null && start(app, component)
-            } catch (_: RuntimeException) {
-                started = false
-            } finally {
-                if (started) anyStarted.set(true)
-                if (!started && number < ATTEMPTS) {
-                    handler.postDelayed({ attempt(number + 1) }, RETRY_MS)
-                } else {
-                    val ok = anyStarted.get()
-                    if (!ok) Log.w(TAG, "The chosen app could not be opened after boot.")
-                    try { onResult(ok) } catch (_: RuntimeException) { }
-                    handler.postDelayed({ cleanup() }, OVERLAY_HOLD_MS)
-                }
-            }
-        }
-        // A reused overlay that was already waited for (boot sequence) needs no extra settle time.
-        handler.postDelayed({ attempt(1) }, if (cover != null && overlay == null) OVERLAY_SETTLE_MS else 0L)
-    }
-
     /** The component to start, only if the stored package resolves and its signer still matches the pin. One lookup. */
     private fun verifiedComponent(context: Context, target: LaunchChoice): ComponentName? {
         val name = target.packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -218,27 +171,26 @@ data class LaunchChoice(val packageName: String?, val certPin: String?)
 /**
  * Pure plan for one boot / update broadcast, so the receiver stays a thin shell around it.
  *
- * With "Mostrar sobre outras apps" granted, the receiver shows one overlay window first and then starts the service,
- * on every API level. Without it, the old behaviour stays: on API 26–34 the service start is tried directly; on
+ * With "Mostrar sobre outras apps" granted, the receiver starts the invisible [BootStartActivity]; while that activity
+ * is resumed the app is in the foreground, so the camera/microphone foreground-service types are allowed (Android 14+
+ * while-in-use rule). The activity is allowed to start from the background by the SYSTEM_ALERT_WINDOW exemption for
+ * background activity launches (permission only in AOSP, no visible overlay needed). Without the permission: on API 26–34 the service start is tried directly; on
  * Android 15+ (API 35+) the camera type cannot be started from `BOOT_COMPLETED`, so only the "retomar" notification
  * is posted.
  */
 object BootSequence {
     data class Plan(
-        /** Show the overlay before starting the service or launching the chosen app. */
-        val overlayFirst: Boolean,
-        /** Ask the system to start [MotionService] (camera type, plus microphone when [microphoneType]). */
-        val startService: Boolean,
+        /** Start the invisible [BootStartActivity], which starts the service while it is visible. */
+        val startBootActivity: Boolean,
+        /** Without the overlay permission (no background activity start): try the service directly (API 26–34 only). */
+        val directServiceStart: Boolean,
         /** Sound detection is on and RECORD_AUDIO is granted: the service also asks for the microphone type. */
         val microphoneType: Boolean,
-        /** Bring the chosen app to the front after the service step (real boot only). */
+        /** Bring the chosen app to the front from [BootStartActivity] (real boot only). */
         val launchApp: Boolean,
         /** Post the "retomar" notification when the service is not started or the system refuses it. */
         val resumeNotificationOnFailure: Boolean,
-    ) {
-        /** The receiver must keep running asynchronously (overlay timing or app launch). */
-        val needsAsync: Boolean get() = overlayFirst || launchApp
-    }
+    )
 
     fun plan(
         action: String?,
@@ -251,14 +203,13 @@ object BootSequence {
         launchPackageValid: Boolean,
     ): Plan {
         val resume = BootPolicy.shouldResumeDetection(action, autoStartOnBoot, detectionEnabled)
-        val launch = action == Intent.ACTION_BOOT_COMPLETED && resume && launchPackageValid
-        val overlay = overlayGranted && resume
-        val startService = resume && (overlayGranted || sdkInt < 35)
+        val activity = resume && overlayGranted
+        val direct = resume && !overlayGranted && sdkInt < 35
         return Plan(
-            overlayFirst = overlay,
-            startService = startService,
-            microphoneType = startService && soundEnabled && microphoneGranted,
-            launchApp = launch,
+            startBootActivity = activity,
+            directServiceStart = direct,
+            microphoneType = (activity || direct) && soundEnabled && microphoneGranted,
+            launchApp = activity && action == Intent.ACTION_BOOT_COMPLETED && launchPackageValid,
             resumeNotificationOnFailure = resume,
         )
     }

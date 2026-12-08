@@ -30,6 +30,10 @@
         <activity android:name=".SettingsActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
+        <!-- Started only by BootReceiver with a one-shot in-memory token; translucent, no UI, not in recents. -->
+        <activity android:name=".BootStartActivity" android:exported="false" android:excludeFromRecents="true"
+            android:noHistory="true" android:taskAffinity="app.wakeupjh.bootstart" android:launchMode="singleInstance"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".MotionService" android:exported="false" android:foregroundServiceType="camera|microphone" />
         <receiver android:name=".AdminReceiver" android:permission="android.permission.BIND_DEVICE_ADMIN" android:exported="true">
             <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
