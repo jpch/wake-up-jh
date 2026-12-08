@@ -12,7 +12,7 @@ class ForegroundTaskContractTest {
     @Test fun noAutomaticActivityLaunchOrTaskReordering() {
         // v0.1.8: automatic launches are AppLauncher (the user-chosen app after boot) and BootReceiver starting our own
         // BootStartActivity (checked below); ManualPermissions opens system screens on click.
-        val automatic = directory.listFiles()!!.filter { it.extension == "kt" && it.name !in setOf("ManualPermissions.kt", "AppLauncher.kt", "BootReceiver.kt") }.joinToString("\n") { it.readText() }
+        val automatic = directory.listFiles()!!.filter { it.extension == "kt" && it.name !in setOf("ManualPermissions.kt", "AppLauncher.kt", "BootReceiver.kt", "BootStartActivity.kt") }.joinToString("\n") { it.readText() }
         for (call in listOf("startActivity", "startActivities", "startIntentSender", "moveTaskToFront", "moveToFront", "getLaunchIntentForPackage", "FLAG_ACTIVITY_REORDER_TO_FRONT", "FLAG_ACTIVITY_NEW_TASK")) assertFalse(call, automatic.contains(call))
     }
     /** v0.1.8: launching another app is confined to one audited path that never reads inbound intents or extras. */
@@ -233,13 +233,28 @@ class SoundOwnershipContractTest {
         val toggle = settings.substringAfter("switchRow(\"Ativar deteção por som\"")
         assertTrue(toggle.substringBefore("row(\"Sensibilidade do som\"").contains("notifySoundSettings(visible = true)"))
         assertFalse(toggle.substringBefore("row(\"Sensibilidade do som\"").contains("applyChanges"))
-        assertTrue(source("MotionService").contains("RuntimeStatus.soundSettingsListener = { visible ->"))
+        assertTrue(source("MotionService").contains("RuntimeStatus.soundSettingsListener = soundListener"))
     }
-    @Test fun pendingRestartHappensInOnPauseNotOnStop() {
+    @Test fun settingsNeverRestartsTheServiceOnPauseAndLiveChangesUseTheSignal() {
         val settings = source("SettingsActivity")
-        assertTrue(settings.substringAfter("override fun onPause()").substringBefore("override fun onStop()").contains("restartService()"))
-        assertFalse(settings.substringAfter("override fun onStop()").substringBefore("override fun onDestroy()").contains("restartService()"))
+        assertFalse(settings.substringAfter("override fun onPause()").substringBefore("override fun onStop()").contains("restartService()"))
+        assertFalse(settings.contains("restartPending"))
+        assertTrue(settings.contains("RuntimeStatus.liveSettingsListener?.invoke()"))
     }
+
+    @Test fun bootReceiverChecksForASilentlyDroppedBootActivityWithGoAsync() {
+        val receiver = source("BootReceiver")
+        assertTrue(receiver.contains("val pending = goAsync()"))
+        assertTrue(receiver.contains("BootFallback.decide("))
+        assertTrue(receiver.contains("pending.finish()"))
+    }
+
+    @Test fun serviceClearsOnlyItsOwnListeners() {
+        val service = source("MotionService")
+        assertTrue(service.contains("if (RuntimeStatus.soundSettingsListener === it) RuntimeStatus.soundSettingsListener = null"))
+        assertTrue(service.contains("if (RuntimeStatus.liveSettingsListener === it) RuntimeStatus.liveSettingsListener = null"))
+    }
+
     @Test fun launchAppPackageHasNoSetter() {
         val settings = source("AppSettings")
         assertTrue(settings.contains("val launchAppPackage: String?"))
@@ -260,9 +275,9 @@ class SoundOwnershipContractTest {
 
     @Test fun bootStartActivityStartsTheServiceOnlyFromOnResumeAfterConsumingTheToken() {
         val activity = source("BootStartActivity")
-        val resume = activity.substringAfter("override fun onResume()").substringBefore("override fun onPause()")
-        assertTrue(resume.contains("BootStartToken.consume()"))
-        assertTrue(resume.indexOf("BootStartToken.consume()") < resume.indexOf("BootReceiver.startService(this)"))
+        val resume = activity.substringAfter("override fun onResume()").substringBefore("private fun waitForService()")
+        assertTrue(resume.contains("BootStartToken.consume(SystemClock.elapsedRealtime())"))
+        assertTrue(resume.indexOf("BootStartToken.consume(") < resume.indexOf("BootReceiver.startService(this)"))
         assertEquals(1, Regex("BootReceiver\\.startService\\(").findAll(activity).count())
         val create = activity.substringAfter("override fun onCreate").substringBefore("override fun onResume()")
         assertFalse(create.contains("startService"))

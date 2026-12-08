@@ -51,6 +51,10 @@ object RuntimeStatus {
     @Volatile var streamMessage = ""
     /** Result of the last boot launch of the chosen app, in memory only (lost when the process dies). */
     @Volatile var bootLaunch = BootLaunchResult.NOT_ATTEMPTED
+    /**
+     * Settings changed camera sensitivity or idle mode/seconds: the running service applies them live, no restart.
+     */
+    @Volatile var liveSettingsListener: (() -> Unit)? = null
     /** Outcome of the service's last startForeground, in memory only; read by the boot receiver while it waits. */
     @Volatile var foregroundStart = ForegroundStart.PENDING
 }
@@ -82,7 +86,10 @@ class MotionService : LifecycleService() {
     private var micAllowed = false
     /** Sound preferences cached per service run (the service is restarted when settings change), not read from the encrypted prefs every tick. */
     private var soundEnabled = false
-    private var soundSensitivity = AudioLevel.DEFAULT_SENSITIVITY
+    @Volatile private var soundSensitivity = AudioLevel.DEFAULT_SENSITIVITY
+    private val soundWatchdog = SoundWatchdog()
+    private var soundListener: ((Boolean) -> Unit)? = null
+    private var liveSettingsListener: (() -> Unit)? = null
     private var lastLoudAt = Long.MIN_VALUE
     private var rtsp: RtspServer? = null
     private var streamEncoder: StreamEncoder? = null
@@ -108,6 +115,7 @@ class MotionService : LifecycleService() {
             applyDisplayLock()
             keepOn.tick(now)
             rtsp?.paused = RuntimeStatus.settingsOpen
+            soundWatchdogTick(now)
             handler.postDelayed(this, 1000)
         }
     }
@@ -116,12 +124,18 @@ class MotionService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         settings = AppSettings(this)
-        RuntimeStatus.soundSettingsListener = { visible ->
+        soundListener = { visible ->
             // Runs inline when called from the main thread (settings), so a foreground-service type update happens
             // while SettingsActivity is still visible rather than on a later loop turn.
             if (Looper.myLooper() == Looper.getMainLooper()) { if (!destroyed && started) onSoundSettingsChanged(visible) }
             else handler.post { if (!destroyed && started) onSoundSettingsChanged(visible) }
         }
+        RuntimeStatus.soundSettingsListener = soundListener
+        liveSettingsListener = {
+            if (Looper.myLooper() == Looper.getMainLooper()) { if (!destroyed && started) applyLiveSettings() }
+            else handler.post { if (!destroyed && started) applyLiveSettings() }
+        }
+        RuntimeStatus.liveSettingsListener = liveSettingsListener
         settings.purgeRemovedBrokerSettings()
         settings.migrateLegacyThresholds()
         screenOffTimeout = ScreenOffTimeout.from(this, settings)
@@ -166,7 +180,7 @@ class MotionService : LifecycleService() {
             return START_STICKY
         }
         val wantMic = soundEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        var micAllowed = wantMic
+        var micTypeGranted = wantMic
         try {
             if (Build.VERSION.SDK_INT >= 30) {
                 if (wantMic) {
@@ -174,7 +188,7 @@ class MotionService : LifecycleService() {
                     foregroundType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                     try { startForeground(1, notification(false), foregroundType) }
                     catch (_: RuntimeException) {
-                        micAllowed = false
+                        micTypeGranted = false
                         foregroundType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
                         startForeground(1, notification(false), foregroundType)
                     }
@@ -193,7 +207,7 @@ class MotionService : LifecycleService() {
         state.command(true, SystemClock.elapsedRealtime())
         keepOn.start(SystemClock.elapsedRealtime())
         handler.post(tick)
-        startSound(micAllowed)
+        startSound(micTypeGranted)
         startStream()
         openCamera()
         return START_STICKY
@@ -202,14 +216,48 @@ class MotionService : LifecycleService() {
     private fun notification(stream: Boolean) = NotificationCompat.Builder(this, "motion").setSmallIcon(R.drawable.ic_motion)
         .setContentTitle(if (stream) "Motion Wake ativo · stream RTSP ligado" else "Motion Wake ativo")
         .setContentText(
-            "Câmara ${cameraName()}: análise local" + (if (RuntimeStatus.soundActive) " e nível de som" else "") +
+            "Câmara ${cameraName()}: análise local" + (if (RuntimeStatus.soundActive) " e nível de som" else "") + soundStatusSuffix() +
                 (if (stream) ". Stream RTSP ativo na porta ${RtspProtocol.PORT}." else ". Toque para parar/configurar."))
         .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, SettingsActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         .setOngoing(true).build()
+    private fun soundStatusSuffix(): String = when {
+        !soundEnabled -> ""
+        soundEnabled && !micAllowed -> " · Microfone bloqueado pelo Android — abra a app"
+        !RuntimeStatus.soundActive -> " · Som: indisponível"
+        else -> ""
+    }
+
     private fun updateNotification() {
         if (destroyed) return
         getSystemService(NotificationManager::class.java).notify(1, notification(RuntimeStatus.streamActive))
     }
+    /** Applies camera sensitivity and idle settings live (L1b), without restarting the service. */
+    private fun applyLiveSettings() {
+        if (::state.isInitialized) {
+            state.update(settings.idleSeconds * 1000L, Sensitivity.wakeThreshold(settings.sensitivity), Sensitivity.keepThreshold(settings.sensitivity))
+        }
+        applyDisplayLock()
+    }
+
+    /**
+     * Watchdog (M-2): if sound detection is on and the microphone type is held but the capture thread is not running,
+     * restart the detector with a back-off (5 s, doubling to 60 s). Marks the sound as inactive when the thread died.
+     */
+    private fun soundWatchdogTick(now: Long) {
+        val running = sound?.isRunning == true
+        if (running) { soundWatchdog.onSuccess(); return }
+        if (sound != null || RuntimeStatus.soundActive) {
+            sound = null // the capture thread already ended and released the microphone; no join on the main thread
+            RuntimeStatus.soundActive = false
+            RuntimeStatus.soundLevelAt = null
+        }
+        if (!soundEnabled || !micAllowed) return
+        if (!soundWatchdog.shouldRetry(now)) return
+        reconcileSound(addMicType = false)
+        if (sound?.isRunning == true) soundWatchdog.onSuccess() else soundWatchdog.onFailure(now)
+        updateNotification()
+    }
+
     private fun onSoundSettingsChanged(visibleSettings: Boolean) {
         soundEnabled = settings.soundEnabled
         soundSensitivity = settings.soundSensitivity
@@ -447,7 +495,9 @@ class MotionService : LifecycleService() {
     override fun onDestroy() {
         destroyed = true
         RuntimeStatus.foregroundStart = ForegroundStart.PENDING
-        RuntimeStatus.soundSettingsListener = null
+        // L-9: only clear the listeners if they are this instance's (a new service may already have registered its own).
+        soundListener?.let { if (RuntimeStatus.soundSettingsListener === it) RuntimeStatus.soundSettingsListener = null }
+        liveSettingsListener?.let { if (RuntimeStatus.liveSettingsListener === it) RuntimeStatus.liveSettingsListener = null }
         RuntimeStatus.soundLevelAt = null
         RuntimeStatus.running = false
         handler.removeCallbacksAndMessages(null)

@@ -9,6 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -29,30 +32,59 @@ class BootReceiver : BroadcastReceiver() {
             detectionEnabled = settings.enabled,
             overlayGranted = Settings.canDrawOverlays(context),
             sdkInt = Build.VERSION.SDK_INT,
-            soundEnabled = settings.soundEnabled,
-            microphoneGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
             launchPackageValid = ready,
         )
-        if (plan.startBootActivity && startBootActivity(context, plan.launchApp)) return
+        if (plan.startBootActivity) {
+            val token = issueAndStartBootActivity(context, plan.launchApp)
+            if (token != null) {
+                // startActivity can return normally even when Android silently drops a background activity start.
+                // Check later, inside the ~10 s a goAsync receiver may stay alive.
+                val app = context.applicationContext
+                val pending = goAsync()
+                Handler(Looper.getMainLooper()).postDelayed({
+                    try { checkBootActivity(app, token) } catch (_: RuntimeException) { }
+                    finally { try { pending.finish() } catch (_: RuntimeException) { } }
+                }, FALLBACK_CHECK_MS)
+                return
+            }
+        }
         // No overlay permission, or Android refused the activity start: previous behaviour.
         if (plan.directServiceStart && startService(context)) return
         if (plan.resumeNotificationOnFailure) postResumeNotification(context)
     }
 
     /** Sets the one-shot token, then starts [BootStartActivity] (allowed from the background by SYSTEM_ALERT_WINDOW). */
-    private fun startBootActivity(context: Context, launchApp: Boolean): Boolean {
-        val token = BootStartToken.issue(launchApp)
+    private fun issueAndStartBootActivity(context: Context, launchApp: Boolean): BootStartToken.Grant? {
+        val token = BootStartToken.issue(launchApp, SystemClock.elapsedRealtime())
         return try {
             context.startActivity(Intent(context, BootStartActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
-            true
+            token
         } catch (_: RuntimeException) {
             BootStartToken.revoke(token)
-            false
+            null
+        }
+    }
+
+    private fun checkBootActivity(context: Context, token: BootStartToken.Grant) {
+        val consumed = BootStartToken.wasConsumed(token)
+        when (BootFallback.decide(consumed, RuntimeStatus.running, Build.VERSION.SDK_INT)) {
+            BootFallback.Action.NONE -> Unit
+            BootFallback.Action.DIRECT_START -> {
+                BootStartToken.revoke(token)
+                if (!startService(context)) postResumeNotification(context)
+            }
+            BootFallback.Action.NOTIFY -> {
+                BootStartToken.revoke(token)
+                postResumeNotification(context)
+            }
         }
     }
 
     companion object {
+        /** Delayed check for a silently dropped boot activity; with the checks it stays inside the ~10 s goAsync budget. */
+        const val FALLBACK_CHECK_MS = 4_500L
+
         internal fun startService(context: Context): Boolean = try {
             ContextCompat.startForegroundService(context, Intent(context, MotionService::class.java)); true
         } catch (_: RuntimeException) { false } // while-in-use/vendor restriction: fall back to the notification

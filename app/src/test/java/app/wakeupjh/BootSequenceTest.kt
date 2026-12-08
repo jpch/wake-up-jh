@@ -10,8 +10,8 @@ class BootSequenceTest {
 
     private fun plan(
         action: String? = boot, auto: Boolean = true, enabled: Boolean = true, overlay: Boolean = true,
-        sdk: Int = 35, sound: Boolean = false, mic: Boolean = false, launch: Boolean = false,
-    ) = BootSequence.plan(action, auto, enabled, overlay, sdk, sound, mic, launch)
+        sdk: Int = 35, launch: Boolean = false,
+    ) = BootSequence.plan(action, auto, enabled, overlay, sdk, launch)
 
     @Test fun overlayGrantedStartsTheBootActivityOnEveryApi() {
         for (sdk in listOf(26, 33, 34, 35, 36, 37)) {
@@ -34,14 +34,6 @@ class BootSequenceTest {
         assertTrue(p.directServiceStart)
     }
 
-    @Test fun microphoneTypeOnlyWhenSoundIsOnAndGrantedAndTheServiceStarts() {
-        assertTrue(plan(sound = true, mic = true).microphoneType)
-        assertFalse(plan(sound = true, mic = false).microphoneType)
-        assertFalse(plan(sound = false, mic = true).microphoneType)
-        assertFalse(plan(overlay = false, sdk = 36, sound = true, mic = true).microphoneType)
-        assertTrue(plan(overlay = false, sdk = 34, sound = true, mic = true).microphoneType)
-    }
-
     @Test fun chosenAppIsLaunchedOnlyAfterARealBootFromTheBootActivity() {
         assertTrue(plan(launch = true).launchApp)
         assertFalse(plan(action = update, launch = true).launchApp)
@@ -59,30 +51,91 @@ class BootSequenceTest {
     }
 
     @Test fun updateBroadcastStartsTheBootActivityButNeverLaunches() {
-        val p = plan(action = update, launch = true, sound = true, mic = true)
+        val p = plan(action = update, launch = true)
         assertTrue(p.startBootActivity)
-        assertTrue(p.microphoneType)
         assertFalse(p.launchApp)
     }
 }
 
 class BootStartTokenTest {
     @Test fun tokenIsConsumedOnce() {
-        BootStartToken.consume()
-        BootStartToken.issue(launchApp = true)
-        val first = BootStartToken.consume()
+        BootStartToken.consume(0)
+        BootStartToken.issue(launchApp = true, now = 1_000)
+        val first = BootStartToken.consume(1_500)
         assertNotNull(first)
         assertTrue(first!!.launchApp)
-        assertNull(BootStartToken.consume())
+        assertTrue(BootStartToken.wasConsumed(first))
+        assertNull(BootStartToken.consume(1_600))
+    }
+
+    @Test fun tokensOlderThan30SecondsAreRefused() {
+        val g = BootStartToken.issue(launchApp = false, now = 10_000)
+        assertNull(BootStartToken.consume(10_000 + BootStartToken.MAX_AGE_MS + 1))
+        assertFalse(BootStartToken.wasConsumed(g))
+        val fresh = BootStartToken.issue(launchApp = false, now = 100_000)
+        assertNotNull(BootStartToken.consume(100_000 + BootStartToken.MAX_AGE_MS))
+        assertTrue(BootStartToken.wasConsumed(fresh))
     }
 
     @Test fun revokeOnlyClearsItsOwnGrant() {
-        val old = BootStartToken.issue(false)
-        val newer = BootStartToken.issue(true)
+        val old = BootStartToken.issue(false, 0)
+        val newer = BootStartToken.issue(true, 0)
         BootStartToken.revoke(old)
-        assertSame(newer, BootStartToken.consume())
-        val g = BootStartToken.issue(false)
+        assertSame(newer, BootStartToken.consume(0))
+        val g = BootStartToken.issue(false, 0)
         BootStartToken.revoke(g)
-        assertNull(BootStartToken.consume())
+        assertNull(BootStartToken.consume(0))
+    }
+}
+
+class BootFallbackTest {
+    @Test fun nothingToDoWhenTheActivityRanOrTheServiceRuns() {
+        assertEquals(BootFallback.Action.NONE, BootFallback.decide(tokenConsumed = true, serviceRunning = false, sdkInt = 36))
+        assertEquals(BootFallback.Action.NONE, BootFallback.decide(tokenConsumed = false, serviceRunning = true, sdkInt = 36))
+    }
+
+    @Test fun droppedActivityFallsBackToDirectStartOnApi26To34() {
+        for (sdk in listOf(26, 30, 34)) {
+            assertEquals("sdk $sdk", BootFallback.Action.DIRECT_START, BootFallback.decide(false, false, sdk))
+        }
+    }
+
+    @Test fun droppedActivityShowsTheResumeNotificationOnAndroid15Plus() {
+        for (sdk in listOf(35, 36, 37)) {
+            assertEquals("sdk $sdk", BootFallback.Action.NOTIFY, BootFallback.decide(false, false, sdk))
+        }
+    }
+}
+
+class SoundWatchdogTest {
+    @Test fun failuresDoubleTheDelayFrom5To60Seconds() {
+        val w = SoundWatchdog()
+        assertEquals(5_000L, w.currentDelayMs)
+        val after = mutableListOf<Long>()
+        repeat(6) { w.onFailure(0); after += w.currentDelayMs }
+        assertEquals(listOf(10_000L, 20_000L, 40_000L, 60_000L, 60_000L, 60_000L), after)
+    }
+
+    @Test fun retryWindowsAre5Then10Then20() {
+        val w = SoundWatchdog()
+        assertTrue(w.shouldRetry(0))
+        w.onFailure(0)            // next retry at 5 s
+        assertFalse(w.shouldRetry(4_999))
+        assertTrue(w.shouldRetry(5_000))
+        w.onFailure(5_000)        // next retry at 15 s (10 s later)
+        assertFalse(w.shouldRetry(14_999))
+        assertTrue(w.shouldRetry(15_000))
+        w.onFailure(15_000)       // next retry at 35 s (20 s later)
+        assertFalse(w.shouldRetry(34_999))
+        assertTrue(w.shouldRetry(35_000))
+    }
+
+    @Test fun successResetsTheBackOff() {
+        val w = SoundWatchdog()
+        repeat(5) { w.onFailure(0) }
+        assertEquals(60_000L, w.currentDelayMs)
+        w.onSuccess()
+        assertEquals(SoundWatchdog.FIRST_MS, w.currentDelayMs)
+        assertTrue(w.shouldRetry(0))
     }
 }

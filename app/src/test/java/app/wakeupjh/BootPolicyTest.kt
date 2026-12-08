@@ -16,21 +16,13 @@ class BootPolicyTest {
     @Test fun autoStartSwitchOffStopsEverything() {
         assertFalse(BootPolicy.shouldResumeDetection(boot, false, true))
         assertFalse(BootPolicy.shouldResumeDetection(update, false, true))
-        assertFalse(BootPolicy.shouldLaunchApp(boot, false, true, ha))
     }
     @Test fun detectionOffMeansNothingStartsAfterBoot() {
         assertFalse(BootPolicy.shouldResumeDetection(boot, true, false))
-        assertFalse(BootPolicy.shouldLaunchApp(boot, true, false, ha))
     }
     @Test fun otherBroadcastsAreIgnored() {
         for (action in listOf(null, "", Intent.ACTION_SCREEN_ON, "android.intent.action.QUICKBOOT_POWERON", "app.wakeupjh.FAKE")) {
             assertFalse(action.toString(), BootPolicy.shouldResumeDetection(action, true, true))
-            assertFalse(action.toString(), BootPolicy.shouldLaunchApp(action, true, true, ha))
         }
-    }
-    @Test fun launchesOnlyAfterRealBootWithAValidPackage() {
-        assertTrue(BootPolicy.shouldLaunchApp(boot, true, true, ha))
-        assertFalse("no package", BootPolicy.shouldLaunchApp(boot, true, true, null))
-        assertFalse("an update must not take over the screen", BootPolicy.shouldLaunchApp(update, true, true, ha))
     }
 }

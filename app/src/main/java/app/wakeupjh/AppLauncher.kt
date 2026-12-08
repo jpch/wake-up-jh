@@ -75,9 +75,6 @@ object BootPolicy {
     fun shouldResumeDetection(action: String?, autoStartOnBoot: Boolean, detectionEnabled: Boolean) =
         (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) && autoStartOnBoot && detectionEnabled
 
-    /** Bring the chosen app to the front: only after a real boot (an update must not take over the screen). */
-    fun shouldLaunchApp(action: String?, autoStartOnBoot: Boolean, detectionEnabled: Boolean, validPackage: String?) =
-        action == Intent.ACTION_BOOT_COMPLETED && shouldResumeDetection(action, autoStartOnBoot, detectionEnabled) && validPackage != null
 }
 
 /**
@@ -184,8 +181,6 @@ object BootSequence {
         val startBootActivity: Boolean,
         /** Without the overlay permission (no background activity start): try the service directly (API 26–34 only). */
         val directServiceStart: Boolean,
-        /** Sound detection is on and RECORD_AUDIO is granted: the service also asks for the microphone type. */
-        val microphoneType: Boolean,
         /** Bring the chosen app to the front from [BootStartActivity] (real boot only). */
         val launchApp: Boolean,
         /** Post the "retomar" notification when the service is not started or the system refuses it. */
@@ -198,8 +193,6 @@ object BootSequence {
         detectionEnabled: Boolean,
         overlayGranted: Boolean,
         sdkInt: Int,
-        soundEnabled: Boolean,
-        microphoneGranted: Boolean,
         launchPackageValid: Boolean,
     ): Plan {
         val resume = BootPolicy.shouldResumeDetection(action, autoStartOnBoot, detectionEnabled)
@@ -208,7 +201,6 @@ object BootSequence {
         return Plan(
             startBootActivity = activity,
             directServiceStart = direct,
-            microphoneType = (activity || direct) && soundEnabled && microphoneGranted,
             launchApp = activity && action == Intent.ACTION_BOOT_COMPLETED && launchPackageValid,
             resumeNotificationOnFailure = resume,
         )

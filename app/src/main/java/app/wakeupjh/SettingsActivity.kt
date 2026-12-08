@@ -69,7 +69,6 @@ class SettingsActivity : Activity(), LifecycleOwner {
     private val refreshers = mutableListOf<() -> Unit>()
     private val random = java.security.SecureRandom()
     /** Non-stream settings changed while this screen was open: the service restarts once, when leaving. */
-    private var restartPending = false
     private val handler = Handler(Looper.getMainLooper())
     private val calibrationExecutor = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
@@ -145,7 +144,8 @@ class SettingsActivity : Activity(), LifecycleOwner {
             if (on && !granted(Manifest.permission.RECORD_AUDIO)) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
             settings.soundEnabled = on; refreshSoundCache()
             // Applied live in the running service. This screen is visible, so the service may add the microphone type.
-            notifySoundSettings(visible = true)
+            // L1c: if sound is switched on while the service is not running, start it from this visible screen.
+            if (on && !RuntimeStatus.running && settings.enabled) startServiceFromVisibleSettings() else notifySoundSettings(visible = true)
         }
         row("Sensibilidade do som", { soundSensitivitySummary(soundSensitivityCached) }) {
             slider("Sensibilidade do som", soundSensitivityCached, ::soundSensitivitySummary,
@@ -396,10 +396,11 @@ class SettingsActivity : Activity(), LifecycleOwner {
             LaunchStatus.READY -> if (!AppLauncher.launch(this, settings.launchChoice())) error("Não foi possível abrir a app escolhida.")
         }
     }
-    private fun bootLaunchSummary(): String = when (RuntimeStatus.bootLaunch) {
-        BootLaunchResult.NOT_ATTEMPTED -> "Sem tentativa desde que a Motion Wake está em execução"
-        BootLaunchResult.REQUESTED -> "Pedida ao Android (o Android pode recusá-la sem avisar)"
-        BootLaunchResult.FAILED -> "Não foi possível abrir a app"
+    /** Refreshed by the periodic settings refresh loop; the value lives in memory since the app process started. */
+    private fun bootLaunchSummary(): String = "Desde o último arranque da app: " + when (RuntimeStatus.bootLaunch) {
+        BootLaunchResult.NOT_ATTEMPTED -> "sem tentativa"
+        BootLaunchResult.REQUESTED -> "pedida ao Android (o Android pode recusá-la sem avisar)"
+        BootLaunchResult.FAILED -> "não foi possível abrir a app"
     }
 
     private fun refreshPermissionStatus() = refreshers.forEach { it() }
@@ -432,19 +433,26 @@ class SettingsActivity : Activity(), LifecycleOwner {
         if (on) restartService() else stopService(Intent(this, MotionService::class.java))
     }
     /**
-     * Stream-affecting changes (stream on/off, credentials, camera, local network permission) restart the service now.
-     * Other changes that need a restart (camera sensitivity, idle mode and seconds) restart the service when this
-     * screen is paused, while the activity is still visible, so Android 14+ lets it acquire its foreground-service types.
+     * Stream-affecting changes (stream on/off, credentials, camera lens, local network permission) restart the service
+     * now, from this visible screen. Camera sensitivity, idle mode and idle seconds are applied live by the running
+     * service (see [notifyLiveSettings]) and never restart it, so the microphone is not closed needlessly.
      * Sound changes never restart the service: they are applied live (see [notifySoundSettings]).
      */
     private fun applyChanges(affectsStream: Boolean = false) {
         refreshPermissionStatus()
         if (!settings.enabled) return
         startProblem()?.let { error(it); return }
-        if (affectsStream) restartService() else restartPending = true
+        if (affectsStream) restartService() else notifyLiveSettings()
+    }
+    private fun notifyLiveSettings() {
+        if (RuntimeStatus.running) RuntimeStatus.liveSettingsListener?.invoke()
+    }
+    /** L1c: starts the service while this screen is visible, so Android 14+ allows the camera and microphone types. */
+    private fun startServiceFromVisibleSettings() {
+        try { ContextCompat.startForegroundService(this, Intent(this, MotionService::class.java)) }
+        catch (_: RuntimeException) { error("O Android bloqueou o início. Tente novamente com a app aberta.") }
     }
     private fun restartService() {
-        restartPending = false
         // Stop fully before a new configuration; the restart is queued after onDestroy.
         stopService(Intent(this, MotionService::class.java))
         handler.post {
@@ -543,8 +551,6 @@ class SettingsActivity : Activity(), LifecycleOwner {
         handler.removeCallbacks(refresh)
         handler.removeCallbacks(soundRefresh)
         registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        // Still visible: restart now for pending non-sound changes, so foreground-service types are acquired in the foreground.
-        if (restartPending && settings.enabled) restartService()
         super.onPause()
     }
     override fun onStop() {

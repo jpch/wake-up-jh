@@ -37,7 +37,7 @@ object SoundDebug {
     fun message(state: State): String? = when (state) {
         State.SOUND_OFF -> "Ligue a deteção por som"
         State.SERVICE_STOPPED -> "Serviço parado"
-        State.MIC_UNAVAILABLE -> "Microfone indisponível no serviço (o Android só o permite depois de abrir a app)"
+        State.MIC_UNAVAILABLE -> "Som: indisponível"
         State.STALE -> "Som agora: sem leitura"
         State.LIVE -> null
     }
