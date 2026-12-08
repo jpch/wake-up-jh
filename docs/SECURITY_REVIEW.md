@@ -151,3 +151,27 @@ Owner requirement: «O microfone tem de estar sempre aberto, caso contrário a d
 | Restart timing | Settings changes restarted the service from `onStop`, when the app may already be in the background. | **Fixed.** Sound on/off and sensitivity are applied live (`soundSettingsListener` → `SoundReconcile.reconcile`), never restarting the service. The microphone foreground-service type is requested only while `SettingsActivity` is visible (toggle, sensitivity, permission result, `onResume`). Other pending restarts run in `onPause`, while the activity is still visible, so the camera and microphone types are acquired in the foreground; stream and camera changes restart immediately as before. |
 
 Privacy note: with sound detection on, the microphone is open continuously while the service runs (Android shows its microphone indicator). Audio is still never recorded, stored or sent; only the level is computed in memory. Sound detection stays off by default.
+
+### Boot sequence: overlay before starting the service (leftover M-1 after reboot)
+
+Goal: keep the microphone (and camera) detection running after a reboot, using the existing "Mostrar sobre outras apps" overlay.
+
+**What the platform says and does (checked 2026-12-08):**
+
+- The background foreground-service *start* restriction (Android 12+) is exempt when the app holds `SYSTEM_ALERT_WINDOW`; for apps targeting Android 15+ the app must also have a visible `TYPE_APPLICATION_OVERLAY` window (Android 15 behaviour changes; `FGS_SAW_RESTRICTIONS` in `ActiveServices`).
+- Android 15+ additionally forbids `BOOT_COMPLETED` receivers from starting `camera` and `microphone` foreground services (`FGS_BOOT_COMPLETED_RESTRICTIONS`). In AOSP this check only fires when the recorded start reason is `REASON_BOOT_COMPLETED`; a start allowed through the SAW/overlay reason is not that reason, so the overlay *may* avoid this check.
+- The separate **while-in-use** restriction (Android 14+) decides whether a camera/microphone-type foreground service may be created from the background. Its exemptions (docs and `ActiveServices.shouldAllowFgsWhileInUsePermissionLocked`, `ForegroundServiceTypePolicy`) are: top/visible process or activity, background-activity-start privilege, system UIDs, temporary allow-list, instrumentation/START_ACTIVITIES_FROM_BACKGROUND, allow-listed packages, device owner. **`SYSTEM_ALERT_WINDOW` and overlay windows are not in that list.** If the check fails, `startForeground` with the camera or microphone type throws `SecurityException`.
+
+So the premise that SAW plus a visible overlay exempts the while-in-use camera/microphone types is **not supported** by the documentation or the AOSP source. The overlay should still help with the generic background-start and BOOT_COMPLETED-type restrictions, but on Android 14+ the while-in-use check is expected to refuse the camera type after a reboot unless something makes the app "visible". This is **unverified on a device**; only a reboot test on Android 14–16 can settle it.
+
+**Implemented sequence** (`BootReceiver` → `BootSequenceRunner`, pure plan `BootSequence.plan`):
+
+1. `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` (auto-start and detection on, existing idle-permission gate unchanged).
+2. If SAW is granted: add one `BootOverlay` window first, wait until it reports `windowVisibility == VISIBLE` (poll 50 ms, at most 1 s), then `startForegroundService(MotionService)`. The service asks for `camera|microphone` when sound detection is on and `RECORD_AUDIO` is granted, and falls back to `camera` if Android refuses the microphone type (unchanged).
+3. The receiver waits until the service reports `startForeground` succeeded or failed (`RuntimeStatus.foregroundStart`), or 3 s. On failure or timeout the "retomar deteção" notification is posted.
+4. Then, after a real boot only, the chosen app is launched with the **same** overlay (the launcher takes ownership and removes it). Otherwise the runner removes the overlay. Always removed; total worst case about 1 + 3 + 4 + 1 s, inside the ~10 s `goAsync` budget.
+5. If SAW is not granted, or the overlay cannot be added on Android 15+: previous behaviour (direct start attempt on API 26–34, notification on 35+).
+
+**Overlay window properties:** `TYPE_APPLICATION_OVERLAY`, 24x24 dp, black at alpha 24/255 (about 9 %), top-start corner, `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE`, hidden from accessibility, title "Motion Wake — arranque". Changed from 1x1 px / alpha 1/255 to make it less likely that the surface is treated as invisible. AOSP tracks overlay UI (`Session.onWindowSurfaceVisibilityChanged` → `hasOverlayUi`) by surface visibility, not alpha, so a near-transparent window should count; **not verified on a device**. Alpha is far below the 0.8 maximum obscuring opacity for touches, and the window is not touchable, so it cannot intercept or obscure touches. It is shown for at most ~9 s after boot.
+
+No new permissions, components or exported surfaces. The overlay never reads input.

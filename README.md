@@ -49,6 +49,8 @@ Referências: [WindowManager.LayoutParams](https://developer.android.com/referen
 
 ## Reinício e limites Android
 
+Com **Mostrar sobre outras apps** permitido, depois de reiniciar (ou atualizar) a Motion Wake mostra primeiro uma pequena janela sobreposta quase invisível (24 dp, cerca de 9 % de opacidade, não tocável nem focável) e só depois tenta iniciar o serviço de deteção, incluindo o microfone se a deteção por som estiver ligada. Espera até o serviço confirmar (ou 3 s) e depois abre a app escolhida, se houver, com a mesma janela, que é sempre removida no fim. Sem essa permissão mantém-se o comportamento anterior: notificação «retomar deteção» no Android 15+. **Por confirmar num tablet:** a regra do Android 14+ para serviços de câmara/microfone iniciados em segundo plano não inclui a permissão de sobreposição nas exceções, por isso o Android pode continuar a recusar após reiniciar.
+
 API 26–34 tenta retomar se já estava ativada e as permissões existem; o fabricante pode exigir início manual. Em **Android 15+**, as restrições de serviços de câmara iniciados após boot exigem retoma visível: notificação para abrir a app e guardar/iniciar. Se notificações forem recusadas, abrir pelo ícone. Force stop impede autostart até abrir novamente. Revogar sobreposição para o serviço e liberta os locks. Não há quiosque seguro/PIN de manutenção: o sistema continua acessível.
 
 ## Checklist físico — ainda por executar
