@@ -6,6 +6,7 @@ import androidx.security.crypto.MasterKey
 
 @Suppress("DEPRECATION")
 class AppSettings(context: Context) {
+    private val ownPackage = context.packageName
     private val preferences = EncryptedSharedPreferences.create(
         context, "settings", MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
@@ -14,6 +15,16 @@ class AppSettings(context: Context) {
     var enabled: Boolean
         get() = preferences.getBoolean("enabled", false)
         set(value) { preferences.edit().putBoolean("enabled", value).apply() }
+    var autoStartOnBoot: Boolean
+        get() = preferences.getBoolean("auto_start_boot", true)
+        set(value) { preferences.edit().putBoolean("auto_start_boot", value).apply() }
+    var launchAppPackage: String?
+        get() = preferences.getString("launch_app", null)
+        set(value) {
+            val name = value?.trim()?.takeIf { it.isNotEmpty() }
+            require(name == null || (LaunchTarget.wellFormed(name) && name != ownPackage)) { "Not a launchable package name" }
+            putOrRemove("launch_app", name)
+        }
     var legacyMigrationComplete: Boolean
         get() = preferences.getBoolean("legacy_migration_014", false)
         set(value) { check(preferences.edit().putBoolean("legacy_migration_014", value)
