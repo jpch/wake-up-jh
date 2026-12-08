@@ -1,3 +1,14 @@
+# Motion Wake v0.1.8
+
+- **Sound debug in settings.** With sound detection on and the microphone granted, settings shows the live level (dBFS), the wake threshold for the current sensitivity and whether the sound would wake the screen. The sensitivity dialog shows the same line while the slider moves. It runs only while settings is open; the background detector pauses meanwhile, so the microphone is never read twice. The level stays in memory and is never logged or stored.
+- **Auto-start switch** ("Arrancar automaticamente com o tablet", on by default) in a new "Arranque" section.
+- **Open another app after boot** (off by default). Pick any app with a launcher icon (for example Home Assistant); after a reboot, with auto-start and detection on, Motion Wake brings it to the front. Uses the existing "Mostrar sobre outras apps" permission (already needed for the black screen) to be allowed to start an activity from the boot receiver on Android 10+; no new permission. Boot only: not on wake, not on app update. "Abrir agora (teste)" tries it from the settings screen. Never launches Motion Wake itself and never reads inbound intents or extras.
+- New `<queries>` entry for MAIN/LAUNCHER apps so the picker can list them (no `QUERY_ALL_PACKAGES`).
+- Fixes `main`: three direct commits after v0.1.7 had replaced `MotionService.kt` and `SettingsActivity.kt` with placeholder text; both files are restored from v0.1.7.
+- versionCode 9. Same application id and signing certificate, installs over v0.1.7.
+
+**Limits:** not tested on a physical tablet. Android may still refuse the boot-time launch (vendor restrictions, locked screen, the overlay permission revoked); then nothing happens. On Android 15+ the camera service cannot start from boot, so the app is still launched but detection resumes only after the user taps the notification.
+
 # Motion Wake v0.1.7
 
 - **New settings screen.** A simple list in the style of Fully Kiosk's Motion Detection settings: each row shows its current value and opens a dialog. Sections: Permissões, Deteção por câmara, Deteção por som, Ecrã, Stream para o Home Assistant. Changes apply immediately.

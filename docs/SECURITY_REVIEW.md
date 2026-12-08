@@ -100,3 +100,20 @@ Developer self-assessment, to be confirmed by the independent security review be
 | N-1 stalled-viewer reaper | Stall is measured from the last successful socket write, and only after the per-viewer queue has overflowed. A successful `offer` (for example a later key frame after the queue was cleared) no longer resets the timer. |
 | N-2 trusted expiry / lockout level | `AuthThrottle.refresh` updates the trusted timestamp while a viewer is playing. The per-IP lock-out level halves after 15 minutes without failures. |
 | N-3 pre-auth slot reuse | `close()` removes the client from the cap tables before closing the socket, so a reconnect from the same address is not refused for a stale holder. The 1-unauthenticated-connection-per-IP cap is kept (a single host must not fill the 2-slot pre-auth pool) and documented in GO2RTC.md. |
+
+## v0.1.8 — sound debug, auto-start switch, open another app
+
+Developer self-assessment, to be confirmed by the independent security review before merge (**security review pending**). See `docs/PLAN-0.1.8.md` for the design and the background-activity-launch research.
+
+| New surface | Notes |
+|---|---|
+| `<queries>` MAIN/LAUNCHER intent | Lets the picker list apps that have a launcher icon. Intent-scoped; no `QUERY_ALL_PACKAGES`. The list is shown in the picker only; it is not stored, logged or sent. Only the chosen package name is stored (encrypted settings). |
+| Launching another app | Input is only `AppSettings.launchAppPackage`, validated at storage (well-formed name, not this app) and again at launch (`LaunchTarget.validate`: has a launcher activity now, not this app). The component comes from the system's MAIN/LAUNCHER query for exactly that package; flags `NEW_TASK` and `RESET_TASK_IF_NEEDED`; no extras, data or action from any inbound intent; `BootReceiver` stays non-exported; no new exported component. One `startActivity` call, asserted by `ForegroundTaskContractTest`. |
+| Trigger | `ACTION_BOOT_COMPLETED` only, when auto-start and detection are on. Not on `MY_PACKAGE_REPLACED`, not on wake, not from the service. Pure rule in `BootPolicy`, unit tested. |
+| Overlay permission | `SYSTEM_ALERT_WINDOW` is already declared and already required by the black screen. It is also the user-granted exemption that lets a receiver start an activity on Android 10+. Nothing is added to the manifest. When granted, a 1x1, not-touchable, not-focusable overlay window lives about 3 s around the launch, so the app also counts as having a visible overlay on releases that require one. Without the permission the plain start is tried and may be dropped silently. |
+| Failure handling | Blocked, missing or revoked target: no crash, one non-sensitive log line with no package name, the receiver finishes. |
+| Package swap | If the chosen app is uninstalled and another app takes its name, that app would be launched. The signature is not pinned (the attacker would need to install an app on the tablet). Residual, Low. |
+| Sound debug | Own `SoundDetector`/`AudioRecord` path; `MicrophoneManager` is still absent from the release dex (checked by `verify_release_apk.py`). Runs only with sound detection on and `RECORD_AUDIO` granted, between `onResume` and `onPause`, in the `FLAG_SECURE` window. The service stops its own detector while settings is open, so the microphone has a single reader. The level lives in two volatile fields and is never logged, stored or sent. |
+| Unchanged | No device admin, `lockNow`, accessibility service, keyguard dismiss or PIN bypass; `INTERNET` only for the RTSP server; `allowBackup=false`; encrypted credentials; R8 checks. |
+
+Not verified on a device: the boot-time launch on Android 10–17 (overlay exemption behaviour is from the platform documentation), the overlay visibility timing (300 ms before the start), and the microphone hand-over between the service and settings.
