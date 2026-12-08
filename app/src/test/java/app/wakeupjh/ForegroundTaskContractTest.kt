@@ -28,7 +28,7 @@ class ForegroundTaskContractTest {
         assertTrue(source("BootReceiver").contains("BootPolicy.shouldLaunchApp"))
         assertFalse(source("MotionService").contains("AppLauncher"))
         assertEquals(1, Regex("AppLauncher\\.launch\\(").findAll(source("SettingsActivity")).count())
-        assertTrue(source("SettingsActivity").substringAfter("private fun testLaunch()").contains("AppLauncher.launch(this, launchTarget)"))
+        assertTrue(source("SettingsActivity").substringAfter("private fun testLaunch()").contains("AppLauncher.launch(this, settings.launchChoice())"))
     }
     @Test fun packageVisibilityIsLauncherIntentOnlyAndAutoStartIsExposed() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
