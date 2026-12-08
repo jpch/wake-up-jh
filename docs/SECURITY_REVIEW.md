@@ -103,7 +103,7 @@ Developer self-assessment, to be confirmed by the independent security review be
 
 ## v0.1.8 — sound debug, auto-start switch, open another app
 
-Developer self-assessment, to be confirmed by the independent security review before merge (**security review pending**). See `docs/PLAN-0.1.8.md` for the design and the background-activity-launch research.
+Developer self-assessment. The independent security review of `bdff7a9` returned **PASS** (no Critical, High or Medium); its findings and the independent code review's findings are tracked below. See `docs/PLAN-0.1.8.md` for the design and the background-activity-launch research.
 
 | New surface | Notes |
 |---|---|
@@ -112,8 +112,22 @@ Developer self-assessment, to be confirmed by the independent security review be
 | Trigger | `ACTION_BOOT_COMPLETED` only, when auto-start and detection are on. Not on `MY_PACKAGE_REPLACED`, not on wake, not from the service. Pure rule in `BootPolicy`, unit tested. |
 | Overlay permission | `SYSTEM_ALERT_WINDOW` is already declared and already required by the black screen. It is also the user-granted exemption that lets a receiver start an activity on Android 10+. Nothing is added to the manifest. When granted, a 1x1, not-touchable, not-focusable overlay window lives about 3 s around the launch, so the app also counts as having a visible overlay on releases that require one. Without the permission the plain start is tried and may be dropped silently. |
 | Failure handling | Blocked, missing or revoked target: no crash, one non-sensitive log line with no package name, the receiver finishes. |
-| Package swap | If the chosen app is uninstalled and another app takes its name, that app would be launched. The signature is not pinned (the attacker would need to install an app on the tablet). Residual, Low. |
+| Package swap | Fixed by L-1: the chosen app's signing-certificate SHA-256 is pinned when it is picked and checked before every launch. |
 | Sound debug | Own `SoundDetector`/`AudioRecord` path; `MicrophoneManager` is still absent from the release dex (checked by `verify_release_apk.py`). Runs only with sound detection on and `RECORD_AUDIO` granted, between `onResume` and `onPause`, in the `FLAG_SECURE` window. The service stops its own detector while settings is open, so the microphone has a single reader. The level lives in two volatile fields and is never logged, stored or sent. |
 | Unchanged | No device admin, `lockNow`, accessibility service, keyguard dismiss or PIN bypass; `INTERNET` only for the RTSP server; `allowBackup=false`; encrypted credentials; R8 checks. |
 
 Not verified on a device: the boot-time launch on Android 10–17 (overlay exemption behaviour is from the platform documentation), the overlay visibility timing (300 ms before the start), and the microphone hand-over between the service and settings.
+
+### Review findings (independent security review: PASS; independent code review: APPROVE)
+
+| Id | Finding | Status |
+|---|---|---|
+| L-1 (security) | Package squatting: another app installed under the chosen package name would be launched. | **Fixed.** When an app is picked, the SHA-256 of its signing certificates is stored next to `launchAppPackage` in the same encrypted prefs (one commit). API 28+: `GET_SIGNING_CERTIFICATES`, using the rotation lineage for single-signer apps and the current signers for multi-signer apps; API 26–27: `GET_SIGNATURES`. Before the boot launch and before "Abrir agora", every pinned certificate must still be among the package's current signers or lineage (`CertPin.matches`). A changed signer gives the PT-PT status "A app mudou · escolha-a de novo"; a choice without a pin (made by a pre-fix build) is "Sem verificação da assinatura" and is not launched. Unit tests in `CertPinTest`. |
+| L-2 (security) | `BootReceiver` returned early when auto-start was off, before `LegacyAdminCleanup.run`. | **Fixed.** The cleanup runs on every boot/update broadcast, before the auto-start decision, as in v0.1.7. Contract test `BootCleanupOrderContractTest`. |
+| L-3 (security) | Choice dialogs did not filter touches when obscured. | **Fixed.** `show()` sets `dialog.window?.decorView?.filterTouchesWhenObscured = true` for every dialog, including the app picker. Contract test. |
+| I-1 (security) | The delayed launch in `AppLauncher` could throw and leave the overlay. | **Fixed.** Each attempt is wrapped in try/catch/finally; the overlay is removed and `onDone` runs exactly once on every path. |
+| I-2, I-3 (security) | Info findings. | **Accepted** as Info; no change. |
+| M1 (code) | Boot launch could be dropped silently; no retry, no feedback. | **Fixed.** Two attempts, the second about 4 s after the first, only if the first reported failure; the total stays inside the ~10 s `goAsync` budget (overlay settle 0.3 s + retry 4 s + hold 1 s). `RuntimeStatus.bootLaunch` records REQUESTED/FAILED and settings shows "Última abertura no arranque". Android can drop a start without an error, so "REQUESTED" is not proof the app came to the front; the status is in memory only and is lost if the process dies. |
+| M2 (code) | Microphone hand-off logic not isolated; `resolve` passed a fabricated launchable set. | **Fixed.** `SoundHandOff.next(...)` is pure and unit tested (`SoundHandOffTest`); `resolve` validates against the real result of the package-scoped launcher lookup. |
+| Lows (code) | Switch summary wording; dead debug detector; prefs read every tick; service started the microphone while settings was open; picker shown after the activity stopped. | **Fixed.** "reiniciar ou atualizar"; `SoundDetector.isRunning`, a dead debug detector is dropped and reported; sound preferences cached in settings and service; `startSound` defers while settings is open (resumed on close); picker shown only if lifecycle is at least STARTED. |
+| Nits (code) | Debug detector carried a sensitivity argument; double `queryIntentActivities`. | **Fixed.** Level-only constructor; one lookup returns component and label. |

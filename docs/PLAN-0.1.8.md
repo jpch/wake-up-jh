@@ -102,7 +102,7 @@ user opened. Boot only.
 |---|---|---|
 | `<queries>` MAIN/LAUNCHER | Learns which launcher apps are installed | Intent-scoped, no `QUERY_ALL_PACKAGES`; list only shown in the picker, never stored, logged or sent |
 | Launching another app | Another app or an extra could steer which component starts | Only `launchAppPackage` from our encrypted settings; target component resolved from the system's MAIN/LAUNCHER query for exactly that package; own package refused; no extras, data or intent read from any inbound intent; no new exported component; `BootReceiver` stays `exported=false` |
-| Package swap (uninstalled, replaced by another app with the same name) | Wrong app launched | Re-validated at launch; stale packages are not launched. Signature pinning is not done (attacker would need to install an app on the tablet) |
+| Package swap (uninstalled, replaced by another app with the same name) | Wrong app launched | Signing-certificate SHA-256 pinned at pick time and checked before every launch (security review L-1) |
 | Overlay window | Tapjacking / covering UI | 1x1, `FLAG_NOT_TOUCHABLE`, `FLAG_NOT_FOCUSABLE`, ~3 s, no content, only added when the user already granted the permission |
 | Sound debug | Microphone use while settings is open; level leakage | Only when the user switched sound detection on and granted the microphone; own `AudioRecord` path (no `MicrophoneManager`); level in memory only, never logged; `FLAG_SECURE` window |
 | Hard bans | Device admin, `lockNow`, accessibility, keyguard dismiss, PIN bypass | Unchanged and still asserted by `ForegroundTaskContractTest` |
