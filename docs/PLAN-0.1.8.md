@@ -19,20 +19,22 @@ release commit (`ca58727`). History cannot be rewritten without a force push, wh
 
 ## 1. Sound debug
 
-- While `SettingsActivity` is resumed and sound detection is enabled with `RECORD_AUDIO` granted, it runs its own
-  `SoundDetector` (the app's `AudioRecord` path; no RootEncoder `MicrophoneManager`, so the R8 dex check is unchanged).
+- Redesign (owner requirement: the microphone must always stay open while sound detection is on): the settings debug
+  does **not** open the microphone. It reads the service detector's level from `RuntimeStatus` (`soundDbfs` and
+  `soundLevelAt`, in memory) and shows `SoundDebug.state`: «Ligue a deteção por som», «Serviço parado», microphone
+  unavailable, «sem leitura» (older than 1.5 s) or the live line.
 - UI: a meter bar and one line: `Som agora: -37 dBFS · acorda a partir de -28 dBFS · ACORDARIA`. The wake decision is
-  computed from the live level and the **current** sensitivity (`AudioLevel.isLoud`), not from the value the detector
-  was built with. The sensitivity dialog shows the same live line while the slider moves, so the effect is visible
-  before pressing OK.
-- Lifecycle: start in `onResume`, stop in `onPause` (camera preview uses `onStart`/`onStop`; the microphone is held
-  for the shortest visible time).
-- No double use of the microphone: `MotionService` stops its own detector while `RuntimeStatus.settingsOpen` is true
-  (checked by its 1 s tick) and restarts it when settings closes. The settings detector only starts once
-  `RuntimeStatus.soundActive` is false, so the two never overlap. Pure decision: `SoundDebug.plan`.
+  computed from the live level and the **current** sensitivity (`SoundDebug.reading`). The sensitivity dialog shows the
+  same live line while the slider moves, so the effect is visible before pressing OK.
+- The service never releases the microphone because settings opened. Sound on/off and sensitivity are applied live
+  (`RuntimeStatus.soundSettingsListener`, pure rule `SoundReconcile.reconcile`); the service is not restarted.
+- The microphone foreground-service type is requested only while `SettingsActivity` is visible (toggle, sensitivity OK,
+  permission result, `onResume`), never from `onStop` or a background restart, because Android 14+ refuses it then.
+- Other pending restarts (camera sensitivity, idle mode/seconds) run in `onPause`, while the activity is still visible,
+  so the camera and microphone types are acquired in the foreground. Stream and camera choice restart immediately.
 - Permission: nothing new in the manifest. The existing "Microfone" row and the sound switch request `RECORD_AUDIO`;
   if denied the debug line says so and detection stays as before (service reports the microphone as unavailable).
-  The debug is only active when sound detection is switched on, so the microphone is never opened on a default install.
+  Sound detection stays off by default, so the microphone is never opened on a default install.
 - The level lives in two volatile fields. It is never logged, stored or sent. Stale readings (>1.5 s) show "A medir…".
 
 ## 2. Auto-start switch
@@ -91,7 +93,7 @@ user opened. Boot only.
 ## Files
 
 - new `SoundDebug.kt` (reading, plan, format, meter), `AppLauncher.kt` (`LaunchTarget`, `BootPolicy`, `AppLauncher`)
-- `SettingsActivity.kt` (debug UI, Arranque section, picker), `MotionService.kt` (pause/resume own detector)
+- `SettingsActivity.kt` (debug UI, Arranque section, picker), `MotionService.kt` (live sound reconcile, level for the debug)
 - `BootReceiver.kt` (policy + launch), `AppSettings.kt` (package validation), `AndroidManifest.xml` (`<queries>`)
 - tests: `SoundDebugTest`, `LaunchTargetTest`, `BootPolicyTest`, `ForegroundTaskContractTest` (launch allow-list)
 - docs: README, RELEASE_NOTES, SECURITY_REVIEW, this plan
